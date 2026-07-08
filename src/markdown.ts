@@ -118,7 +118,9 @@ export class Line {
   basePos = 0
   /// The number of contexts handled @internal
   depth = 0
-  /// Any markers (i.e. block quote markers) parsed for the contexts. @internal
+  /// Any markers (i.e. block quote markers) parsed for the contexts.
+  /// A block parser that moves across lines, covering such marks, may
+  /// need to include these in its node structure.
   markers: Element[] = []
   /// The position of the next non-whitespace character beyond any
   /// list, blockquote, or other composite block markers.
@@ -728,6 +730,7 @@ export class BlockContext implements PartialParse {
       }
       for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) return null
       leaf.content += "\n" + line.scrub()
+      if (line.markers.length) console.log("leaf lmar", line.markers.length)
       for (let m of line.markers) leaf.marks.push(m)
     }
     this.finishLeaf(leaf)
