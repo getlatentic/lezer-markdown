@@ -1,3 +1,13 @@
+## 1.7.0 (2026-07-08)
+
+### Bug fixes
+
+Allow starting indented tables directly below paragraphs.
+
+### New features
+
+`Line.markers` is now public, since it may be necessary to access it in block parsers that cover multiple lines.
+
 ## 1.6.4 (2026-05-28)
 
 ### Bug fixes
