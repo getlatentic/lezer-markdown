@@ -1,3 +1,9 @@
+## 1.7.1 (2026-07-09)
+
+### Bug fixes
+
+Remove a leftover `console.log` call.
+
 ## 1.7.0 (2026-07-08)
 
 ### Bug fixes
