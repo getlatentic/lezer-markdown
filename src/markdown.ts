@@ -730,7 +730,6 @@ export class BlockContext implements PartialParse {
       }
       for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) return null
       leaf.content += "\n" + line.scrub()
-      if (line.markers.length) console.log("leaf lmar", line.markers.length)
       for (let m of line.markers) leaf.marks.push(m)
     }
     this.finishLeaf(leaf)
