@@ -339,7 +339,9 @@ general types of block parsers:</p>
 <p>Composite block parsers, which handle things like lists and
 blockquotes. These define a <a href="#user-content-blockparser.parse"><code>parse</code></a> method
 that <a href="#user-content-blockcontext.startcomposite">starts</a> a composite block
-and returns null when it recognizes its syntax.</p>
+and returns null when it recognizes its syntax. The node type
+used by such a block must define a
+<a href="#user-content-nodespec.composite"><code>composite</code></a> function as well.</p>
 </li>
 <li>
 <p>Eager leaf block parsers, used for things like code or HTML
@@ -372,7 +374,7 @@ observe that block.</p>
 <dd><p>The eager parse function, which can look at the block's first
 line and return <code>false</code> to do nothing, <code>true</code> if it has parsed
 (and <a href="#user-content-blockcontext.nextline">moved past</a> a block), or <code>null</code> if
-it has started a composite block.</p>
+it has <a href="#user-content-blockcontext.startcomposite">started</a> a composite block.</p>
 </dd><dt id="user-content-blockparser.leaf">
   <code><strong><a href="#user-content-blockparser.leaf">leaf</a></strong>&#8288;?: fn(<a id="user-content-blockparser.leaf^cx" href="#user-content-blockparser.leaf^cx">cx</a>: <a href="#user-content-blockcontext">BlockContext</a>, <a id="user-content-blockparser.leaf^leaf" href="#user-content-blockparser.leaf^leaf">leaf</a>: <a href="#user-content-leafblock">LeafBlock</a>) → <a href="#user-content-leafblockparser">LeafBlockParser</a> | <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/null">null</a></code></dt>
 
@@ -458,6 +460,12 @@ been handled so far).</p>
   <code><strong><a href="#user-content-line.basepos">basePos</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
 <dd><p>The string position corresponding to the base indent.</p>
+</dd><dt id="user-content-line.markers">
+  <code><strong><a href="#user-content-line.markers">markers</a></strong>: <a href="#user-content-element">Element</a>[]</code></dt>
+
+<dd><p>Any markers (i.e. block quote markers) parsed for the contexts.
+A block parser that moves across lines, covering such marks, may
+need to include these in its node structure.</p>
 </dd><dt id="user-content-line.pos">
   <code><strong><a href="#user-content-line.pos">pos</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
@@ -622,6 +630,14 @@ section.</p>
   <code>static <strong><a href="#user-content-inlinecontext^imagestart">imageStart</a></strong>: <a href="#user-content-delimitertype">DelimiterType</a></code></dt>
 
 <dd><p>Opening delimiter type used for standard images.</p>
+</dd><dt id="user-content-inlinecontext^emphasisasterisk">
+  <code>static <strong><a href="#user-content-inlinecontext^emphasisasterisk">emphasisAsterisk</a></strong>: <a href="#user-content-delimitertype">DelimiterType</a></code></dt>
+
+<dd><p>The delimiter type used for <code>*</code> emphasis notation.</p>
+</dd><dt id="user-content-inlinecontext^emphasisunderscore">
+  <code>static <strong><a href="#user-content-inlinecontext^emphasisunderscore">emphasisUnderscore</a></strong>: <a href="#user-content-delimitertype">DelimiterType</a></code></dt>
+
+<dd><p>Delimiter type for <code>_</code> emphasis notation.</p>
 </dd></dl>
 
 </dd>

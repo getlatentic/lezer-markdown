@@ -1802,6 +1802,12 @@ export class InlineContext {
 
   /// Opening delimiter type used for standard images.
   static imageStart = ImageStart
+
+  /// The delimiter type used for `*` emphasis notation.
+  static emphasisAsterisk = EmphasisAsterisk
+
+  /// Delimiter type for `_` emphasis notation.
+  static emphasisUnderscore = EmphasisUnderscore
 }
 
 function injectMarks(elements: readonly (Element | TreeElement)[], marks: Element[]) {
