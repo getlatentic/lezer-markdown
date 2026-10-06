@@ -646,7 +646,8 @@ export class BlockContext implements PartialParse {
   private line = new Line()
   private atEnd = false
   private fragments: FragmentCursor | null
-  private to: number
+  /// @internal
+  to: number
   /// For reused nodes on gaps, we can't directly put the original
   /// node into the tree, since that may be bigger than its parent.
   /// When this happens, we create a dummy tree that is replaced by
@@ -1885,7 +1886,7 @@ class FragmentCursor {
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
     let prevEnd = end, prevI = blockI
     for (;;) {
-      if (cur.to - off > fragEnd) {
+      if (cur.to - off > fragEnd || cur.to - off > cx.to) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
