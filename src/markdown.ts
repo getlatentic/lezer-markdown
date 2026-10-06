@@ -1417,7 +1417,8 @@ class InlineDelimiter {
   constructor(readonly type: DelimiterType,
               readonly from: number,
               readonly to: number,
-              public side: Mark) {}
+              public side: Mark,
+              readonly size = to - from) {}
 }
 
 const Escapable = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
@@ -1711,7 +1712,7 @@ export class InlineContext {
         if (part instanceof InlineDelimiter && (part.side & Mark.Open) && part.type == close.type &&
             // Ignore emphasis delimiters where the character count doesn't match
             !(emp && ((close.side & Mark.Open) || (part.side & Mark.Close)) &&
-              (part.to - part.from + closeSize) % 3 == 0 && ((part.to - part.from) % 3 || closeSize % 3))) {
+              (part.size + close.size) % 3 == 0 && (part.size % 3 || close.size % 3))) {
           open = part
           break
         }
@@ -1737,8 +1738,8 @@ export class InlineContext {
       if (close.type.mark) content.push(this.elt(close.type.mark, close.from, end))
       let element = this.elt(type, start, end, content)
       // If there are leftover emphasis marker characters, shrink the close/open markers. Otherwise, clear them.
-      this.parts[j] = emp && open.from != start ? new InlineDelimiter(open.type, open.from, start, open.side) : null
-      let keep = this.parts[i] = emp && close.to != end ? new InlineDelimiter(close.type, end, close.to, close.side) : null
+      this.parts[j] = emp && open.from != start ? new InlineDelimiter(open.type, open.from, start, open.side, open.size) : null
+      let keep = this.parts[i] = emp && close.to != end ? new InlineDelimiter(close.type, end, close.to, close.side, close.size) : null
       // Insert the new element in this.parts
       if (keep) this.parts.splice(i, 0, element)
       else this.parts[i] = element

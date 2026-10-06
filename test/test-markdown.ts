@@ -3576,4 +3576,8 @@ describe("Custom Markdown tests", () => {
     if (tree.toString() != "Document(Paragraph,HorizontalRule)")
       throw new Error("Unexpected tree: " + tree)
   })
+
+  test("Matches emphasis/strong marks by their original size", `
+{P:a*{Em:{e:*}{St:{e:**}b{e:**}}{e:*}}c}
+`)
 })
