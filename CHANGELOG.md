@@ -1,3 +1,15 @@
+## 1.8.0 (2026-10-07)
+
+### Bug fixes
+
+Fix a bug in how partially consumed strong/emphasis marks were matched.
+
+Fix an issue where passing in a tree fragment that contained blocks sticking out of the parsed range could produce a corrupted tree.
+
+### New features
+
+Export the delimiter types used for emphasis, so that extensions can override their parsing behavior.
+
 ## 1.7.2 (2026-07-15)
 
 ### Bug fixes
