@@ -1,4 +1,4 @@
-import {Tree, TreeFragment} from "@lezer/common"
+import {Tree, TreeFragment, IterMode} from "@lezer/common"
 import ist from "ist"
 import {parser} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
@@ -261,5 +261,29 @@ function foo() {
     let p = ast2.topNode.firstChild!
     ist(p.from, 7)
     ist(p.to, 8)
+  })
+
+  it("can reuse anonymous grouping nodes", () => {
+    let state = State.start("blah\n\n".repeat(100))
+    let anonNodes = new Set<Tree>()
+    state.tree.iterate({
+      mode: IterMode.IncludeAnonymous | IterMode.ExcludeBuffers,
+      enter: node => { if (node.type.isAnonymous && node.tree) anonNodes.add(node.tree) }
+    })
+    let next = state.update([{from: 303, insert: "x"}])
+    compareTree(next.tree, parser.parse(next.doc))
+    let found = false
+    next.tree.iterate({
+      mode: IterMode.IncludeAnonymous | IterMode.ExcludeBuffers,
+      enter: node => { if (node.type.isAnonymous && node.tree && anonNodes.has(node.tree)) found = true }
+    })
+    ist(found)
+  })
+
+  it("avoids building highly unbalanced trees for repeated appends", () => {
+    let depth = (tree: Tree): number => tree.children.reduce((d, ch) => Math.max(d, ch instanceof Tree ? depth(ch) : 1), 0) + 1
+    let state = State.start("")
+    for (let i = 0; i < 100; i++) state = state.update([{from: state.doc.length, insert: "abc\n\n"}])
+    ist(depth(state.tree), 6, "<")
   })
 })

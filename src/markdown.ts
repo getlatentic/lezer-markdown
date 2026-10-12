@@ -1,5 +1,5 @@
 import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, NodeSet, TreeCursor,
-        Input, Parser, PartialParse, SyntaxNode, ParseWrapper} from "@lezer/common"
+        Input, Parser, PartialParse, SyntaxNode, ParseWrapper, IterMode} from "@lezer/common"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
 
 class CompositeBlock {
@@ -1864,7 +1864,7 @@ class FragmentCursor {
 
     let c = this.cursor
     if (!c) {
-      c = this.cursor = this.fragment.tree.cursor()
+      c = this.cursor = this.fragment.tree.cursor(IterMode.IncludeAnonymous | IterMode.IgnoreMounts)
       c.firstChild()
     }
 
@@ -1878,15 +1878,20 @@ class FragmentCursor {
 
   matches(hash: number) {
     let tree = this.cursor!.tree
+    while (tree && tree.type.isAnonymous && tree.children[0] instanceof Tree) tree = tree.children[0]
     return tree && tree.prop(NodeProp.contextHash) == hash
   }
 
   takeNodes(cx: BlockContext) {
     let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.fragment!.openEnd ? 1 : 0)
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
+    // Don't reuse anonymous nodes bigger than ¼ of the current
+    // block's size, to avoid creating lopsided trees.
+    let maxAnonSize = (cx.lineStart - cx.block.from) >> 2
     let prevEnd = end, prevI = blockI
-    for (;;) {
-      if (cur.to - off > fragEnd || cur.to - off > cx.to) {
+    scan: for (;;) {
+      if (cur.to - off > Math.min(fragEnd, cx.to) ||
+          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > maxAnonSize || !canStopAfterLastChild(cur.tree))) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
@@ -1902,8 +1907,10 @@ class FragmentCursor {
       // parsing happens on block boundaries. Never stop directly
       // after an indented code block, since those can continue after
       // any number of blank lines.
-      if (cur.type.is("Block")) {
-        if (NotLast.indexOf(cur.type.id) < 0) {
+      if (cur.type.isAnonymous || cur.type.is("Block")) {
+        // We checked earlier that anon nodes end in a block after
+        // which we can stop reuse.
+        if (cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) {
           end = cur.to - off
           blockI = cx.block.children.length
         } else {
@@ -1913,7 +1920,10 @@ class FragmentCursor {
         prevEnd = cur.to - off
         prevI = cx.block.children.length
       }
-      if (!cur.nextSibling()) break
+      for (;;) {
+        if (cur.nextSibling()) continue scan
+        if (!cur.parent() || !cur.type.isAnonymous) break scan
+      }
     }
     while (cx.block.children.length > blockI) {
       cx.block.children.pop()
@@ -1921,6 +1931,15 @@ class FragmentCursor {
     }
     return end - start
   }
+}
+
+function canStopAfterLastChild(tree: Tree) {
+  while (tree.type.isAnonymous) {
+    let last = tree.children[tree.children.length - 1]
+    if (last instanceof Tree) tree = last
+    else return false
+  }
+  return tree.type.is("Block") && NotLast.indexOf(tree.type.id) < 0
 }
 
 // Convert an input-stream-relative position to a
