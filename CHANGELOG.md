@@ -1,3 +1,19 @@
+## 1.8.1 (2026-10-19)
+
+### Bug fixes
+
+Improve incremental parsing performance by reusing entire groups of nodes from tree fragments.
+
+Recognize ATX headings that have a tab, rather than a space, after the hash.
+
+Treat `<textarea>` like `<script>` and similar tags.
+
+Align inline comment parsing to changes in the spec.
+
+Break off list items that start with two blank lines.
+
+Properly handle escaped `<` and `<` in link targets.
+
 ## 1.8.0 (2026-10-07)
 
 ### Bug fixes
