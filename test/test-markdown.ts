@@ -3580,4 +3580,12 @@ describe("Custom Markdown tests", () => {
   test("Matches emphasis/strong marks by their original size", `
 {P:a*{Em:{e:*}{St:{e:**}b{e:**}}{e:*}}c}
 `)
+
+  test("Treats textarea as a single HTML block", `{HB:<textarea>
+
+*foo*
+
+_bar_
+
+</textarea>}`)
 })

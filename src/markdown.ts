@@ -320,7 +320,7 @@ function isSetextUnderline(line: Line) {
 
 const EmptyLine = /^[ \t]*$/, CommentEnd = /-->/, ProcessingEnd = /\?>/
 const HTMLBlockStyle = [
-  [/^<(?:script|pre|style)(?:\s|>|$)/i, /<\/(?:script|pre|style)>/i],
+  [/^<(?:script|pre|style|textarea)(?:\s|>|$)/i, /<\/(?:script|pre|style|textarea)>/i],
   [/^\s*<!--/, CommentEnd],
   [/^\s*<\?/, ProcessingEnd],
   [/^\s*<![A-Z]/, />/],
