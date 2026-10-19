@@ -1575,9 +1575,9 @@ with two lines.}
 `)
 
   test("List items (example 250)", `
-{BL:{LI:{l:-}
+{BL:{LI:{l:-}}}
 
-  {P:foo}}}
+  {P:foo}
 `)
 
   test("List items (example 251)", `
