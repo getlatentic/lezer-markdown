@@ -3387,8 +3387,8 @@ _boolean zoop:33=zoop:33 />}}
 `)
 
   test("Raw HTML (example 617)", `
-{P:{HT:< a>}{HT:<
-foo>}{HT:<bar/ >}
+{P:< a><
+foo><bar/ >
 <foo bar=baz
 bim!bop />}
 `)
@@ -3410,14 +3410,15 @@ bim!bop />}
 comment - with hyphen -->}}
 `)
 
+  // Rule changed in later spec
   test("Raw HTML (example 622)", `
-{P:foo <!-- not a comment -- two hyphens -->}
+{P:foo {CM:<!-- not a comment -- two hyphens -->}}
 `)
 
   test("Raw HTML (example 623)", `
-{P:foo <!--> foo -->}
+{P:foo {CM:<!-->} foo -->}
 
-{P:foo <!-- foo--->}
+{P:foo {CM:<!-- foo--->}}
 `)
 
   test("Raw HTML (example 624)", `
