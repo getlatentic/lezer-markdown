@@ -1591,10 +1591,11 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
 function parseURL(text: string, start: number, offset: number): null | false | Element {
   let next = text.charCodeAt(start)
   if (next == 60 /* '<' */) {
-    for (let pos = start + 1; pos < text.length; pos++) {
+    for (let pos = start + 1, esc = false; pos < text.length; pos++) {
       let ch = text.charCodeAt(pos)
-      if (ch == 62 /* '>' */) return elt(Type.URL, start + offset, pos + 1 + offset)
-      if (ch == 60 || ch == 10 /* '<\n' */) return false
+      if (ch == 62 /* '>' */ && !esc) return elt(Type.URL, start + offset, pos + 1 + offset)
+      if (ch == 60 && !esc || ch == 10 /* '<\n' */) return false
+      esc = ch == 92 /* '\\' */
     }
     return null
   } else {

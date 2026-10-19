@@ -2731,7 +2731,7 @@ bar>})}
 `)
 
   test("Links (example 490)", `
-{P:{Ln:{L:[}link{L:]}{L:(}{URL:<foo\\>}{L:)}}}
+{P:{Ln:{L:[}link{L:]}}(<foo{Esc:\\>})}
 `)
 
   test("Links (example 491)", `
