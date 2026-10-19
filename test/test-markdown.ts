@@ -64,7 +64,7 @@ describe("CommonMark spec", () => {
 `)
 
   test("Tabs (example 10)", `
-{P:#	Foo}
+{H1:{h:#}	Foo}
 `)
 
   test("Tabs (example 11)", `

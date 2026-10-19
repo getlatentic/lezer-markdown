@@ -304,7 +304,7 @@ function isAtxHeading(line: Line) {
   if (line.next != 35 /* '#' */) return -1
   let pos = line.pos + 1
   while (pos < line.text.length && line.text.charCodeAt(pos) == 35) pos++
-  if (pos < line.text.length && line.text.charCodeAt(pos) != 32) return -1
+  if (pos < line.text.length && !space(line.text.charCodeAt(pos))) return -1
   let size = pos - line.pos
   return size > 6 ? -1 : size
 }
