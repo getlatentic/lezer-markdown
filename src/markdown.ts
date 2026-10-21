@@ -1633,7 +1633,7 @@ function parseLinkTitle(text: string, start: number, offset: number): null | fal
 }
 
 function parseLinkLabel(text: string, start: number, offset: number, requireNonWS: boolean): null | false | Element {
-  for (let escaped = false, pos = start + 1, end = Math.min(text.length, pos + 999); pos < end; pos++) {
+  for (let escaped = false, pos = start + 1, end = Math.min(text.length, pos + 1000); pos < end; pos++) {
     let ch = text.charCodeAt(pos)
     if (escaped) escaped = false
     else if (ch == 93 /* ']' */) return requireNonWS ? false : elt(Type.LinkLabel, start + offset, pos + 1 + offset)
