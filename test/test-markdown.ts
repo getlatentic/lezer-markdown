@@ -3589,4 +3589,9 @@ describe("Custom Markdown tests", () => {
 _bar_
 
 </textarea>}`)
+
+  test("Emits nodes for quote markers before a setext header underline", `
+{Q:{q:>} {SH2:Title
+{q:>} more
+{q:>} {h:---}}}`)
 })

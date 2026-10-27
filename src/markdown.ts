@@ -612,6 +612,7 @@ class SetextHeadingParser implements LeafBlockParser {
     let next = line.next
     if (underline < 0) return false
     let underlineMark = elt(Type.HeaderMark, cx.lineStart + line.pos, cx.lineStart + underline)
+    for (let m of line.markers) leaf.marks.push(m)
     cx.nextLine()
     cx.addLeafElement(leaf, elt(next == 61 ? Type.SetextHeading1 : Type.SetextHeading2, leaf.start, cx.prevLineEnd(), [
       ...cx.parser.parseInline(leaf.content, leaf.start),
