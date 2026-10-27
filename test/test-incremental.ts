@@ -1,6 +1,6 @@
 import {Tree, TreeFragment, IterMode} from "@lezer/common"
 import ist from "ist"
-import {parser} from "../dist/index.js"
+import {parser, GFM} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -285,5 +285,15 @@ function foo() {
     let state = State.start("")
     for (let i = 0; i < 100; i++) state = state.update([{from: state.doc.length, insert: "abc\n\n"}])
     ist(depth(state.tree), 6, "<")
+  })
+
+  it("doesn't get confused by lookahead from an extension", () => {
+    let p = parser.configure(GFM)
+    let doc = "x".repeat(122) + "\n\na\na|\n-|", tree = p.parse(doc)
+    let at = doc.indexOf("-")
+    doc = doc.slice(0, at) + doc.slice(at + 1)
+    tree = p.parse(doc, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                  [{fromA: at, toA: at + 1, fromB: at, toB: at}]))
+    ist(tree.toString(), p.parse(doc).toString())
   })
 })

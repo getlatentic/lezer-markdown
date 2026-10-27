@@ -1835,6 +1835,24 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
   return elts
 }
 
+function findBlankLine(from: number, to: number, input: Input) {
+  for (let pos = to, inBlank = false; pos > from;) {
+    let start = Math.max(from, pos - 256)
+    let chunk = input.read(start, pos)
+    for (let i = chunk.length - 1; i >= 0; i--) {
+      let ch = chunk.charCodeAt(i)
+      if (ch == 10) {
+        if (inBlank) return start + i
+        inBlank = true
+      } else if (!space(ch) && ch != 62 /* '>' */) {
+        inBlank = false
+      }
+    }
+    pos = start
+  }
+  return from
+}
+
 // These are blocks that can span blank lines, and should thus only be
 // reused if their next sibling is also being reused.
 const NotLast = [Type.CodeBlock, Type.ListItem, Type.OrderedList, Type.BulletList]
@@ -1862,11 +1880,9 @@ class FragmentCursor {
   moveTo(pos: number, lineStart: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || this.fragment.from > (pos ? pos - 1 : 0)) return false
-    if (this.fragmentEnd < 0) {
-      let end = this.fragment.to
-      while (end > 0 && this.input.read(end - 1, end) != "\n") end--
-      this.fragmentEnd = end ? end - 1 : 0
-    }
+    if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd 
+      ? findBlankLine(this.fragment.from, this.fragment.to, this.input)
+      : this.fragment.to
 
     let c = this.cursor
     if (!c) {
