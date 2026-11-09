@@ -191,6 +191,23 @@ Another paragraph that is long enough to create a fragment
     ist(state.tree.topNode.lastChild!.from, 1)
   })
 
+  it("preserves nested list containers when resuming a partial parse", () => {
+    let body = "- Parent\n  - Bullet\n\n  99. Number\n" +
+      "  1000. Next\n        continuation\n\n  - Again\n  - [ ] Task"
+    let docs = ["> - a\n>   - b\n> \n>   1. d\n>   - c\n\nz", ...["", "> ", "> > "].map(prefix =>
+      "prefix\n\n" + body.split("\n").map(line => prefix + line).join("\n") + "\n\nend")]
+    for (let doc of docs) {
+      let complete = parser.parse(doc)
+      for (let at = 1; at < doc.length; at++) {
+        let partial = parser.startParse(doc)
+        partial.stopAt(at)
+        let tree = partial.advance()
+        while (!tree) tree = partial.advance()
+        compareTree(parser.parse(doc, TreeFragment.addTree(tree, [], true)), complete)
+      }
+    }
+  })
+
   it("can reuse list items", () => {
     let start = State.start(" - List item\n".repeat(100))
     let state = start.update([{from: 18, to: 19}])

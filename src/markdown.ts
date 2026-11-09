@@ -1934,14 +1934,16 @@ class FragmentCursor {
         // We checked earlier that anon nodes end in a block after
         // which we can stop reuse.
         if (cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) {
-          end = cur.to - off
-          blockI = cx.block.children.length
+          end = prevEnd = cur.to - off
+          blockI = prevI = cx.block.children.length
         } else {
           end = prevEnd
           blockI = prevI
+          if (cur.type.id == Type.ListItem) {
+            prevEnd = cur.to - off
+            prevI = cx.block.children.length
+          }
         }
-        prevEnd = cur.to - off
-        prevI = cx.block.children.length
       }
       for (;;) {
         if (cur.nextSibling()) continue scan
