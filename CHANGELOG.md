@@ -1,3 +1,15 @@
+## 1.8.2 (2026-11-25)
+
+### Bug fixes
+
+Accept link refs with a length of 999 characters.
+
+Avoid over-eager block reuse when there's no blank line separating it from the next block.
+
+Fix missing nodes for quote marks before a continued setext header.
+
+Fix a bug in incremental reparsing starting in a nested list.
+
 ## 1.8.1 (2026-10-19)
 
 ### Bug fixes
