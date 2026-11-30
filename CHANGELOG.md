@@ -1,3 +1,13 @@
+## 1.8.3 (2026-11-30)
+
+### Bug fixes
+
+Properly handle escaped backslashes in `<>`-delimited link targets.
+
+Fix a regression that disallowed continuing of list items starting with a blank line.
+
+Adjust a regular expression used in table parsing to avoid exponential matching complexity.
+
 ## 1.8.2 (2026-11-25)
 
 ### Bug fixes
