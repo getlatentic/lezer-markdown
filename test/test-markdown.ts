@@ -3578,6 +3578,15 @@ describe("Custom Markdown tests", () => {
 
   {P:b}}}`)
 
+  test("Can handle a list item starting with a tab", `
+{BL:{LI:{l:-}\t{P:x}
+
+\t{P:y}}
+
+{LI:{l:-}\t}}
+
+\t{CB:{cT:z}}`)
+
   it("Parses horizontal rules when setext headers are disabled", () => {
     let tree = parser.configure({remove: ["SetextHeading"]}).parse(`abc\n---`)
     if (tree.toString() != "Document(Paragraph,HorizontalRule)")

@@ -472,7 +472,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blank = newBase >= line.text.length
+    cx.block.blank = line.basePos == line.text.length
     return null
   },
 
@@ -485,7 +485,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blank = newBase == line.text.length
+    cx.block.blank = line.basePos == line.text.length
     return null
   },
 
