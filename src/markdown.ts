@@ -1596,7 +1596,7 @@ function parseURL(text: string, start: number, offset: number): null | false | E
       let ch = text.charCodeAt(pos)
       if (ch == 62 /* '>' */ && !esc) return elt(Type.URL, start + offset, pos + 1 + offset)
       if (ch == 60 && !esc || ch == 10 /* '<\n' */) return false
-      esc = ch == 92 /* '\\' */
+      esc = !esc && ch == 92 /* '\\' */
     }
     return null
   } else {
