@@ -12,7 +12,7 @@ class CompositeBlock {
   hashProp: [NodeProp<any>, any][]
 
   /// @internal Used only in list items
-  blankFirstLine = false
+  blank = false
 
   constructor(readonly type: number,
               // Used for indentation in list items, markup character in lists
@@ -225,8 +225,13 @@ const DefaultSkipMarkup: {[type: number]: (bl: CompositeBlock, cx: BlockContext,
     bl.end = cx.lineStart + line.text.length
     return true
   },
-  [Type.ListItem](bl, _cx, line) {
-    if (line.next < 0 ? bl.blankFirstLine && bl.children.length == 1 : line.indent < line.baseIndent + bl.value) return false
+  [Type.ListItem](bl, cx, line) {
+    if (line.next < 0) { // Blank line
+      if (bl.blank) return false // Can't continue an empty list item with a blank line
+    } else {
+      if (line.indent < line.baseIndent + bl.value) return false
+      bl.blank = false
+    }
     line.moveBaseColumn(line.baseIndent + bl.value)
     return true
   },
@@ -467,7 +472,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blankFirstLine = newBase >= line.text.length
+    cx.block.blank = newBase >= line.text.length
     return null
   },
 
@@ -480,7 +485,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blankFirstLine = newBase == line.text.length
+    cx.block.blank = newBase == line.text.length
     return null
   },
 

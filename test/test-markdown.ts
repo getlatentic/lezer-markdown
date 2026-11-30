@@ -3572,6 +3572,12 @@ describe("Custom Markdown tests", () => {
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
   })
 
+  test("Allows blank lines in list items starting with a blank line", `
+{BL:{LI:{l:-}
+  {P:a}
+
+  {P:b}}}`)
+
   it("Parses horizontal rules when setext headers are disabled", () => {
     let tree = parser.configure({remove: ["SetextHeading"]}).parse(`abc\n---`)
     if (tree.toString() != "Document(Paragraph,HorizontalRule)")
