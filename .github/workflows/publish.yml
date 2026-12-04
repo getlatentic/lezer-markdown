@@ -1,0 +1,60 @@
+name: Publish
+
+on:
+  push:
+    tags: ["v*"]
+
+# Trusted publishing: npm accepts a short-lived OIDC token minted for this
+# workflow, so no npm token is stored.
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  guard:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: The tag must be on main
+        run: |
+          git fetch --quiet origin main
+          git merge-base --is-ancestor "${{ github.sha }}" origin/main || {
+            echo "::error::${{ github.ref_name }} is not on main"
+            exit 1
+          }
+      - name: The tag must match the package version
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          [ "$version" = "${GITHUB_REF_NAME#v}" ] || {
+            echo "::error::tag ${GITHUB_REF_NAME} but package.json says $version"
+            exit 1
+          }
+
+  test:
+    needs: guard
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      # No registry-url: setup-node would write a placeholder token that npm
+      # uses instead of the OIDC exchange.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      # Trusted publishing needs npm >= 11.5.1, newer than Node 22 bundles.
+      - run: npm install -g npm@latest
+      - run: pnpm install --frozen-lockfile
+      - run: |
+          version="${GITHUB_REF_NAME#v}"
+          if npm view "@latentic/lezer-markdown@$version" version >/dev/null 2>&1; then
+            echo "@latentic/lezer-markdown@$version is already on npm"
+          else
+            npm publish
+          fi
