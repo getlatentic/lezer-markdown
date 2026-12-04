@@ -330,6 +330,64 @@ function foo() {
 
   // Ranges start and end anywhere, mid-line included, and edits land
   // anywhere, in gaps included.
+  it("reuses from the line's content when the line crosses a gap before it", () => {
+    rangedChange(parser, ">\n  y\n>a", [{from: 0, to: 4}, {from: 6, to: 8}], 1, " ")
+    rangedChange(parser, "x> \n  y\n>a", [{from: 1, to: 6}, {from: 8, to: 10}], 1, "")
+  })
+
+  it("peeks at the next line through the ranges", () => {
+    let gfm = parser.configure(GFM)
+    ist(gfm.parse("p\na|b\nX|-|-|", [], [{from: 0, to: 6}, {from: 7, to: 12}]).toString(),
+        gfm.parse("p\na|b\n|-|-|").toString())
+    let doc = "- a\n|-|-|\n---\n```\n1. a\n~~~", ranges = [{from: 0, to: 6}, {from: 7, to: 11}, {from: 13, to: 15}]
+    ist(gfm.parse(doc, [], ranges).toString(), gfm.parse(ranges.map(r => doc.slice(r.from, r.to)).join("")).toString())
+  })
+
+  // The `> ` line's `>` ends the first range, and the line continues after
+  // the gap. The list item ends at that `>`, and the gap's line break is no
+  // line end for the parser.
+  it("doesn't stop reuse at a range end that splits a line", () => {
+    rangedChange(parser, "> - b\n> - a\n>\n \n> - c", [{from: 0, to: 13}, {from: 14, to: 21}], 5, "x")
+  })
+
+  // A ranged parse reads the ranges' text joined together, so it must give
+  // the tree of that joined text with positions mapped back. A node's start
+  // at a range boundary lies in the next range, its end in the one before.
+  it("parses random ranges as their joined text", () => {
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+      seed = run
+      let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
+      let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
+      let ranges: {from: number, to: number}[] = []
+      for (let i = 0; i < cuts.length; i += 2)
+        if (cuts[i + 1] > cuts[i] && (!ranges.length || cuts[i] > ranges[ranges.length - 1].to)) ranges.push({from: cuts[i], to: cuts[i + 1]})
+      if (!ranges.length) continue
+      let starts: number[] = [], ends: number[] = [], text = ""
+      for (let r of ranges) {
+        for (let pos = r.from; pos < r.to; pos++) { starts.push(pos); ends.push(pos) }
+        ends[ends.length - 1] = r.to - 1
+        text += doc.slice(r.from, r.to)
+      }
+      let start = (rel: number) => rel < starts.length ? starts[rel] : ranges[ranges.length - 1].to
+      let end = (rel: number) => rel ? ends[rel - 1] + 1 : ranges[0].from
+      let expected: string[] = [], actual: string[] = []
+      p.parse(text).iterate({enter: n => {
+        expected.push(`${n.name}:${n.from == n.to ? end(n.from) : start(n.from)}-${end(n.to)}`)
+      }})
+      let base = ranges[0].from
+      p.parse(doc, [], ranges).iterate({enter: n => { actual.push(`${n.name}:${n.from + base}-${n.to + base}`) }})
+      ist(actual.join(" "), expected.join(" "))
+    }
+  }).timeout(30000)
+
   it("matches a fresh parse after random edits in random ranges", () => {
     let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
     let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]

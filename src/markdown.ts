@@ -1,6 +1,7 @@
 import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, NodeSet, TreeCursor,
         Input, Parser, PartialParse, SyntaxNode, ParseWrapper, IterMode} from "@lezer/common"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
+import {RangeMap} from "./ranges"
 
 class CompositeBlock {
   static create(type: number, value: number, from: number, parentHash: number, end: number) {
@@ -676,6 +677,9 @@ export class BlockContext implements PartialParse {
   absoluteLineEnd: number
 
   /// @internal
+  readonly rangeMap: RangeMap
+
+  /// @internal
   constructor(
     /// The parser configuration used.
     readonly parser: MarkdownParser,
@@ -685,11 +689,12 @@ export class BlockContext implements PartialParse {
     /// @internal
     readonly ranges: readonly {from: number, to: number}[],
   ) {
+    this.rangeMap = new RangeMap(ranges)
     this.to = ranges[ranges.length - 1].to
     this.lineStart = this.absoluteLineStart = this.absoluteLineEnd = ranges[0].from
     this.block = CompositeBlock.create(Type.Document, 0, this.lineStart, 0, 0)
     this.stack = [this.block]
-    this.fragments = fragments.length ? new FragmentCursor(fragments, input, ranges) : null
+    this.fragments = fragments.length ? new FragmentCursor(fragments, input, this.rangeMap) : null
     this.readLine()
   }
 
@@ -757,12 +762,14 @@ export class BlockContext implements PartialParse {
   }
 
   private reuseFragment(start: number) {
-    if (!this.fragments!.moveTo(this.absoluteLineStart + start, this.absoluteLineStart) ||
+    // `start` is an offset into the line's text, which may run across gaps.
+    let pos = this.rangeMap.toAbsolute(this.lineStart + start)
+    if (!this.fragments!.moveTo(pos, this.absoluteLineStart, this.rangeI) ||
         !this.fragments!.matches(this.block.hash)) return false
     let taken = this.fragments!.takeNodes(this)
     if (!taken) return false
     this.absoluteLineStart += taken
-    this.lineStart = toRelative(this.absoluteLineStart, this.ranges)
+    this.lineStart = this.rangeMap.toRelative(this.absoluteLineStart)
     this.moveRangeI()
     if (this.absoluteLineStart < this.to) {
       this.lineStart++
@@ -811,7 +818,8 @@ export class BlockContext implements PartialParse {
   /// Retrieve the text of the line after the current one, without
   /// actually moving the context's current line forward.
   peekLine() {
-    return this.scanLine(this.absoluteLineEnd + 1).text
+    let start = this.absoluteLineEnd + 1, rangeI = this.rangeMap.rangeAt(start)
+    return this.scanLine(Math.max(start, this.ranges[rangeI].from), rangeI).text
   }
 
   private moveRangeI() {
@@ -823,7 +831,7 @@ export class BlockContext implements PartialParse {
 
   /// @internal
   /// Collect the text for the next line.
-  scanLine(start: number) {
+  scanLine(start: number, rangeI: number) {
     let r = scanLineResult
     r.end = start
     if (start >= this.to) {
@@ -832,7 +840,7 @@ export class BlockContext implements PartialParse {
       r.text = this.lineChunkAt(start)
       r.end += r.text.length
       if (this.ranges.length > 1) {
-        let textOffset = this.absoluteLineStart, rangeI = this.rangeI
+        let textOffset = start
         // A line break at a range's end lies in the gap after it, so
         // the line continues in the next range.
         while (rangeI < this.ranges.length - 1 && this.ranges[rangeI].to <= r.end) {
@@ -852,7 +860,7 @@ export class BlockContext implements PartialParse {
   /// Populate this.line with the content of the next line. Skip
   /// leading characters covered by composite blocks.
   readLine() {
-    let {line} = this, {text, end} = this.scanLine(this.absoluteLineStart)
+    let {line} = this, {text, end} = this.scanLine(this.absoluteLineStart, this.rangeI)
     this.absoluteLineEnd = end
     line.reset(text)
     for (; line.depth < this.stack.length; line.depth++) {
@@ -976,7 +984,6 @@ function injectGaps(
     let from = ch.from + offset, node, reuse = dummies.get(ch.tree!)
     if (reuse) {
       node = reuse
-      movePastNext(ch.to + offset, false)
     } else if (ch.to + offset > rangeEnd) {
       node = injectGaps(ranges, rangeI, ch, offset, dummies)
       movePastNext(ch.to + offset, false)
@@ -2031,21 +2038,10 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
 // Both searches read only the text inside the parse ranges, as the
 // parser joins it: a gap's line breaks are no lines to the parser.
 
-// The parts of `from`..`to` inside `ranges`, last first.
-function partsBack(from: number, to: number, ranges: readonly {from: number, to: number}[]) {
-  let parts: {from: number, to: number}[] = []
-  for (let i = ranges.length - 1; i >= 0; i--) {
-    let a = Math.max(from, ranges[i].from), b = Math.min(to, ranges[i].to)
-    if (a < b) parts.push({from: a, to: b})
-  }
-  return parts
-}
-
 // Calls `f` on each character code of the parsed text in `from`..`to`,
 // last first, until it returns true. Returns that position, or -1.
-function scanBack(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[],
-                  f: (ch: number) => boolean) {
-  for (let part of partsBack(from, to, ranges)) {
+function scanBack(from: number, to: number, input: Input, rangeMap: RangeMap, f: (ch: number) => boolean) {
+  for (let part of rangeMap.partsBack(from, to)) {
     for (let pos = part.to; pos > part.from;) {
       let start = Math.max(part.from, pos - 256)
       let chunk = input.read(start, pos)
@@ -2056,15 +2052,15 @@ function scanBack(from: number, to: number, input: Input, ranges: readonly {from
   return -1
 }
 
-function lineBreakBack(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[]) {
+function lineBreakBack(from: number, to: number, input: Input, rangeMap: RangeMap) {
   let breaks = 0
-  let found = scanBack(from, to, input, ranges, ch => ch == 10 && ++breaks == 3)
+  let found = scanBack(from, to, input, rangeMap, ch => ch == 10 && ++breaks == 3)
   return found < 0 ? from : found
 }
 
-function findBlankLine(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[]) {
+function findBlankLine(from: number, to: number, input: Input, rangeMap: RangeMap) {
   let inBlank = false
-  let found = scanBack(from, to, input, ranges, ch => {
+  let found = scanBack(from, to, input, rangeMap, ch => {
     if (ch == 10) {
       if (inBlank) return true
       inBlank = true
@@ -2091,7 +2087,7 @@ class FragmentCursor {
   cursor: TreeCursor | null = null
 
   constructor(readonly fragments: readonly TreeFragment[], readonly input: Input,
-              readonly ranges: readonly {from: number, to: number}[]) {
+              readonly rangeMap: RangeMap) {
     if (fragments.length) this.fragment = fragments[this.i++]
   }
 
@@ -2101,12 +2097,12 @@ class FragmentCursor {
     this.fragmentEnd = -1
   }
 
-  moveTo(pos: number, lineStart: number) {
+  moveTo(pos: number, lineStart: number, rangeI: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
-    if (!this.fragment || !this.coversLineBreakBefore(lineStart)) return false
+    if (!this.fragment || !this.coversLineBreakBefore(lineStart, rangeI)) return false
     if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd
-      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.ranges),
-                      this.fragment.to, this.input, this.ranges)
+      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.rangeMap),
+                      this.fragment.to, this.input, this.rangeMap)
       : this.fragment.to
 
     let c = this.cursor
@@ -2128,11 +2124,10 @@ class FragmentCursor {
   // At the start of the parsed text there is none, so the fragment
   // must not have been cut open there. A line starting a later range
   // follows the line break that ends the range before it.
-  coversLineBreakBefore(lineStart: number) {
-    let frag = this.fragment!, {ranges} = this
+  coversLineBreakBefore(lineStart: number, rangeI: number) {
+    let frag = this.fragment!, {ranges} = this.rangeMap
     if (lineStart == ranges[0].from) return frag.from <= lineStart && !frag.openStart
-    let lineBreak = lineStart - 1
-    for (let i = 1; i < ranges.length; i++) if (ranges[i].from == lineStart) lineBreak = ranges[i - 1].to - 1
+    let lineBreak = rangeI && lineStart == ranges[rangeI].from ? ranges[rangeI - 1].to - 1 : lineStart - 1
     return frag.from <= lineBreak
   }
 
@@ -2155,13 +2150,13 @@ class FragmentCursor {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
-      let pos = toRelative(cur.from - off, cx.ranges)
+      let pos = cx.rangeMap.toRelative(cur.from - off)
       if (cur.to - off <= cx.ranges[cx.rangeI].to) { // Fits in current range
         cx.addNode(cur.tree!, pos)
       } else {
         // The placeholder spans the node's text without the gaps, so
         // the block holding it ends after it.
-        let length = toRelative(cur.to - off, cx.ranges) - pos
+        let length = cx.rangeMap.toRelative(cur.to - off) - pos
         let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], length, cx.block.hashProp)
         cx.reusePlaceholders.set(dummy, cur.tree!)
         cx.addNode(dummy, pos)
@@ -2177,7 +2172,7 @@ class FragmentCursor {
       if (cur.type.isAnonymous || cur.type.is("Block")) {
         let blockEnd = cur.to - off
         let atLineEnd = blockEnd >= cx.to ||
-          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.ranges.some(r => r.to == blockEnd)
+          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd)
         // We checked earlier that anon nodes end in a block after
         // which we can stop reuse.
         if ((cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) && atLineEnd) {
@@ -2212,18 +2207,6 @@ function canStopAfterLastChild(tree: Tree) {
     else return false
   }
   return tree.type.is("Block") && NotLast.indexOf(tree.type.id) < 0
-}
-
-// Convert an input-stream-relative position to a
-// Markdown-doc-relative position by subtracting the size of all input
-// gaps before `abs`.
-function toRelative(abs: number, ranges: readonly {from: number, to: number}[]) {
-  let pos = abs
-  for (let i = 1; i < ranges.length; i++) {
-    let gapFrom = ranges[i - 1].to, gapTo = ranges[i].from
-    if (gapFrom < abs) pos -= gapTo - gapFrom
-  }
-  return pos
 }
 
 const markdownHighlighting = styleTags({

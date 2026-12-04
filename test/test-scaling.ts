@@ -1,4 +1,5 @@
 import ist from "ist"
+import {TreeFragment} from "@lezer/common"
 import {parser, GFM, InlineContext} from "../dist/index.js"
 
 // Eight times the input must cost about eight times the time; quadratic
@@ -9,14 +10,21 @@ import {parser, GFM, InlineContext} from "../dist/index.js"
 // a shape passes `scale` 64 and a bound of 192 (n^1.5 costs 512 times).
 function linear(unit: string | ((copies: number) => string), scale = 8, bound = 24) {
   let make = typeof unit == "string" ? (copies: number) => unit.repeat(copies) : unit
-  let p = parser.configure(GFM), small = make(16000 / scale), large = make(16000)
+  let p = parser.configure(GFM)
+  scales((copies: number) => { let text = make(copies); return () => p.parse(text) }, scale, bound)
+}
+
+// Times the work `prepare(copies)` returns at 16000 / `scale` and 16000
+// copies, as `linear` describes.
+function scales(prepare: (copies: number) => () => void, scale = 8, bound = 24) {
+  let small = prepare(16000 / scale), large = prepare(16000)
   let bestSmall = Infinity, bestLarge = Infinity
-  p.parse(small); p.parse(large)
+  small(); large()
   for (let i = 0; i < 5; i++) {
     let start = performance.now()
-    p.parse(small)
+    small()
     let mid = performance.now()
-    p.parse(large)
+    large()
     bestSmall = Math.min(bestSmall, mid - start)
     bestLarge = Math.min(bestLarge, performance.now() - mid)
   }
@@ -47,6 +55,30 @@ function backtickRuns(copies: number) {
   for (let size = 1; out.length < copies * 8; size++) out += "`".repeat(size) + " a "
   return out
 }
+
+describe("Parsing in many ranges", () => {
+  // One range per paragraph, with a one-character gap between them.
+  function ranged(copies: number) {
+    let doc = "ab\n\n#".repeat(copies), ranges = []
+    for (let i = 0; i < copies; i++) ranges.push({from: i * 5, to: i * 5 + 4})
+    return {doc, ranges}
+  }
+
+  it("takes linear time in the number of ranges", () => {
+    scales(copies => { let {doc, ranges} = ranged(copies); return () => parser.parse(doc, [], ranges) })
+  })
+
+  it("takes linear time in the number of ranges when reusing a parse", () => {
+    scales(copies => {
+      let {doc, ranges} = ranged(copies), at = doc.length - 3
+      let doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+      let ranges2 = ranges.map(r => r.to >= at ? {from: r.from, to: r.to + 1} : r)
+      let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc, [], ranges)),
+                                                [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+      return () => parser.parse(doc2, fragments, ranges2)
+    })
+  })
+})
 
 describe("Link start tracking", () => {
   it("never nests a link after an earlier link and a stray bracket", () => {
