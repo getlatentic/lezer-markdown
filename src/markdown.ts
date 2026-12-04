@@ -228,8 +228,12 @@ export class Line {
 
   /// Find the position corresponding to the given column.
   findColumn(goal: number) {
-    let i = 0
-    for (let indent = 0; i < this.text.length && indent < goal; i++)
+    // `indent` is the exact column at `pos`, so a goal at or past it is
+    // reached from there, and nested containers on one line cost the
+    // characters they cover, not the whole prefix each time.
+    let i = 0, indent = 0
+    if (this.indent <= goal) { i = this.pos; indent = this.indent }
+    for (; i < this.text.length && indent < goal; i++)
       indent += this.text.charCodeAt(i) == 9 ? 4 - indent % 4 : 1
     return i
   }

@@ -18,6 +18,8 @@ Stop reusing blocks only at a line break. A list item in a quote can end at the 
 
 Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans, unopened emphasis closers and emphasis markers that are only partly used in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.
 
+Containers opened on one line, such as `> - > - …`, take linear time. Each one counted columns from the start of the line.
+
 The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, in the number of URLs ending in `;`, in the number of URL starts inside a domain rejected for an underscore, and in the number of URLs inside an open `[`, whatever follows them.
 
 A parse over many ranges takes time in the number of lines plus the number of ranges. Each line walked every range, and a line crossing many ranges searched to its end once per range.

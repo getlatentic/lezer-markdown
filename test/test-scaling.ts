@@ -76,6 +76,13 @@ describe("GFM autolinks in one long paragraph", () => {
   it("takes linear time in the number of URLs in an open link before trailing dots", () => linear(copies => "[www.a.b/".repeat(copies) + ".".repeat(copies)))
 })
 
+// Past a few thousand levels, collecting the deep tree costs more than
+// parsing it, so these stay below that.
+describe("Containers opened on one line", () => {
+  it("takes linear time in the number of quotes and list items", () => linear(copies => "> - ".repeat(copies / 4)))
+  it("takes linear time in the number of quotes and indented list items", () => linear(copies => ">  -  ".repeat(copies / 4)))
+})
+
 describe("A key in a long list", () => {
   // Tree-cursor steps the parser takes to reuse the list around a key in
   // the middle of an `items`-item list.
