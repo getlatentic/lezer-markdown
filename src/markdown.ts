@@ -1214,6 +1214,22 @@ export interface MarkdownConfig {
 export type MarkdownExtension = MarkdownConfig | readonly MarkdownExtension[]
 
 /// A Markdown parser configuration.
+// Parsers expect sorted ranges that don't overlap. Ranges that overlap
+// or come out of order would send the line reader back over text it
+// already read, so they are parsed as their union.
+function unionOfRanges(ranges: readonly {from: number, to: number}[]) {
+  let ordered = true
+  for (let i = 1; i < ranges.length && ordered; i++) ordered = ranges[i].from >= ranges[i - 1].to
+  if (ordered) return ranges
+  let sorted = ranges.slice().sort((a, b) => a.from - b.from), union = [{from: sorted[0].from, to: sorted[0].to}]
+  for (let i = 1; i < sorted.length; i++) {
+    let last = union[union.length - 1], range = sorted[i]
+    if (range.from < last.to) last.to = Math.max(last.to, range.to)
+    else union.push({from: range.from, to: range.to})
+  }
+  return union
+}
+
 export class MarkdownParser extends Parser {
   /// @internal
   nodeTypes: {[name: string]: number} = Object.create(null)
@@ -1245,6 +1261,7 @@ export class MarkdownParser extends Parser {
   }
 
   createParse(input: Input, fragments: readonly TreeFragment[], ranges: readonly {from: number, to: number}[]): PartialParse {
+    ranges = unionOfRanges(ranges)
     let parse: PartialParse = new BlockContext(this, input, fragments, ranges)
     for (let w of this.wrappers) parse = w(parse, input, fragments, ranges)
     return parse

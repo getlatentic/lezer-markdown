@@ -632,3 +632,10 @@ function foo() {
     ist(parser.parse(">\t e").toString(), "Document(Blockquote(QuoteMark,Paragraph))")
   })
 
+  it("parses overlapping and unordered ranges as their union", () => {
+    let doc = "```\n\nx\n\n# h\n", union = [{from: 0, to: 6}, {from: 7, to: doc.length}]
+    for (let ranges of [[{from: 0, to: 6}, {from: 0, to: 6}, {from: 7, to: doc.length}],
+                        [{from: 0, to: 4}, {from: 2, to: 6}, {from: 7, to: doc.length}],
+                        [{from: 7, to: doc.length}, {from: 0, to: 6}]])
+      compareTree(parser.parse(doc, [], ranges), parser.parse(doc, [], union))
+  })
