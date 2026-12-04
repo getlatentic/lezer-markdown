@@ -867,27 +867,27 @@ export class BlockContext implements PartialParse {
   /// @internal
   /// Collect the text for the next line.
   scanLine(start: number, rangeI: number) {
-    let r = scanLineResult
-    r.end = start
+    let r = scanLineResult, {ranges} = this
     if (start >= this.to) {
+      r.end = start
       r.text = ""
-    } else {
-      r.text = this.lineChunkAt(start)
-      r.end += r.text.length
-      if (this.ranges.length > 1) {
-        let textOffset = start
-        // A line break at a range's end lies in the gap after it, so
-        // the line continues in the next range.
-        while (rangeI < this.ranges.length - 1 && this.ranges[rangeI].to <= r.end) {
-          rangeI++
-          let nextFrom = this.ranges[rangeI].from
-          let after = this.lineChunkAt(nextFrom)
-          r.end = nextFrom + after.length
-          r.text = r.text.slice(0, this.ranges[rangeI - 1].to - textOffset) + after
-          textOffset = r.end - r.text.length
-        }
-      }
+      return r
     }
+    let text = this.lineChunkAt(start, rangeI)
+    r.end = start + text.length
+    // Text that reaches a range's end continues in the next range: a
+    // line break there lies in the gap after it.
+    if (rangeI < ranges.length - 1 && ranges[rangeI].to == r.end) {
+      let parts = [text]
+      while (rangeI < ranges.length - 1 && ranges[rangeI].to == r.end) {
+        rangeI++
+        let part = this.lineChunkAt(ranges[rangeI].from, rangeI)
+        parts.push(part)
+        r.end = ranges[rangeI].from + part.length
+      }
+      text = parts.join("")
+    }
+    r.text = text
     return r
   }
 
@@ -912,15 +912,14 @@ export class BlockContext implements PartialParse {
     }
   }
 
-  private lineChunkAt(pos: number) {
-    let next = this.input.chunk(pos), text
-    if (!this.input.lineChunks) {
-      let eol = next.indexOf("\n")
-      text = eol < 0 ? next : next.slice(0, eol)
-    } else {
-      text = next == "\n" ? "" : next
-    }
-    return pos + text.length > this.to ? text.slice(0, this.to - pos) : text
+  // The text of the line at `pos` up to the end of range `rangeI`.
+  private lineChunkAt(pos: number, rangeI: number) {
+    let end = Math.min(this.to, this.ranges[rangeI].to)
+    let next = this.input.chunk(pos)
+    if (pos + next.length > end) next = next.slice(0, end - pos)
+    if (this.input.lineChunks) return next == "\n" ? "" : next
+    let eol = next.indexOf("\n")
+    return eol < 0 ? next : next.slice(0, eol)
   }
 
   /// The end position of the previous line.

@@ -100,6 +100,13 @@ describe("Parsing in many ranges", () => {
     return {doc, ranges}
   }
 
+  it("takes linear time in the number of ranges one line crosses", () => {
+    scales(copies => {
+      let doc = "ab".repeat(copies), ranges = Array.from({length: copies}, (_, i) => ({from: 2 * i, to: 2 * i + 1}))
+      return () => parser.parse(doc, [], ranges)
+    })
+  })
+
   it("takes linear time in the number of ranges", () => {
     scales(copies => { let {doc, ranges} = ranged(copies); return () => parser.parse(doc, [], ranges) })
   })
