@@ -373,5 +373,38 @@ function foo() {
         fragments = TreeFragment.addTree(tree, fragments)
       }
     }
-  })
+  }).timeout(30000)
+
+  // CodeMirror applies every edit since the last parse to the fragments before
+  // parsing again, so a fragment can be cut several times between parses.
+  // @lezer/common before 1.5.6 marked a re-cut fragment closed and this failed.
+  it("matches a fresh parse when several edits reach the fragments before a parse", () => {
+    let p = parser.configure(GFM)
+    let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "---", "===",
+                  "[x]: /x\n", "[x]", "*", "`", "  ", "para text\n"]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let run = 1; run <= 1000; run++) {
+      seed = run
+      let doc = ""
+      for (let i = 6 + random(20); i > 0; i--) doc += pieces[random(pieces.length)]
+      let fragments = TreeFragment.addTree(p.parse(doc))
+      for (let step = 0; step < 12; step++) {
+        for (let edits = 1 + random(3); edits > 0; edits--) {
+          let from = random(doc.length + 1), to = Math.min(doc.length, from + (random(3) ? 0 : random(6)))
+          let insert = random(3) ? pieces[random(pieces.length)] : ""
+          doc = doc.slice(0, from) + insert + doc.slice(to)
+          fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
+        }
+        let tree = p.parse(doc, fragments), fresh = p.parse(doc).toString()
+        if (tree.toString() != fresh) throw new Error(`Run ${run}, step ${step}: ${JSON.stringify(doc)}\n${tree}\n${fresh}`)
+        fragments = TreeFragment.addTree(tree, fragments)
+      }
+    }
+  }).timeout(30000)
 })
