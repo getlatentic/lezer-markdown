@@ -47,6 +47,11 @@ describe("Inline parsing in one long paragraph", () => {
   it("takes linear time in the number of unclosed URL autolinks", () => linear("<ab:"))
   it("takes linear time in the number of unclosed link destinations", () => linear("[a]("))
   it("takes linear time in the number of unclosed link titles", () => linear("[a](b ("))
+  // Each partly used marker once shifted every part after it; that cost
+  // only dominates past about 30000 markers.
+  it("takes linear time in the number of partly used emphasis closers", () => linear(copies => "*a**".repeat(copies * 4))).timeout(20000)
+  it("takes linear time in the number of partly used emphasis openers", () => linear(copies => "***a".repeat(copies * 4))).timeout(20000)
+  it("takes linear time in the number of strong emphasis runs that both leave a marker", () => linear("***a***"))
   it("takes linear time in the number of code spans of distinct lengths", () => linear(backtickRuns, 64, 192))
 })
 

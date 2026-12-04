@@ -1894,8 +1894,13 @@ export class InlineContext {
 
   /// @internal
   append(elt: Element | InlineDelimiter) {
-    if (elt instanceof InlineDelimiter && (elt.type == LinkStart || elt.type == ImageStart))
-      this.linkStarts.push(this.parts.length)
+    if (elt instanceof InlineDelimiter) {
+      if (elt.type == LinkStart || elt.type == ImageStart) this.linkStarts.push(this.parts.length)
+      // An emphasis closer that is only partly used leaves a delimiter
+      // behind the node it closes. The empty slot before it takes that
+      // node, so nothing after it has to shift.
+      else if (isEmphasis(elt) && (elt.side & Mark.Close)) this.parts.push(null)
+    }
     this.parts.push(elt)
     return elt.to
   }
@@ -1957,7 +1962,7 @@ export class InlineContext {
       let close = this.parts[i]
       if (!(close instanceof InlineDelimiter && close.type.resolve && (close.side & Mark.Close))) continue
 
-      let emp = close.type == EmphasisUnderscore || close.type == EmphasisAsterisk
+      let emp = isEmphasis(close)
       let closeSize = close.to - close.from
       let typeBottoms = bottoms.get(close.type)
       if (!typeBottoms) bottoms.set(close.type, typeBottoms = [from, from, from, from, from, from])
@@ -2000,8 +2005,10 @@ export class InlineContext {
       // If there are leftover emphasis marker characters, shrink the close/open markers. Otherwise, clear them.
       this.parts[j] = emp && open.from != start ? new InlineDelimiter(open.type, open.from, start, open.side, open.size) : null
       let keep = this.parts[i] = emp && close.to != end ? new InlineDelimiter(close.type, end, close.to, close.side, close.size) : null
-      // Insert the new element in this.parts
-      if (keep) this.parts.splice(i, 0, element)
+      // A kept closer has an empty slot before it: the one `append`
+      // reserved, or one cleared above, since the opener sits below it.
+      // The closer stays at `i`, so look at it again for another opener.
+      if (keep) this.parts[i-- - 1] = element
       else this.parts[i] = element
     }
 
@@ -2134,6 +2141,10 @@ function findBlankLine(from: number, to: number, input: Input, rangeMap: RangeMa
 // These are blocks that can span blank lines, and should thus only be
 // reused if their next sibling is also being reused.
 const NotLast = [Type.CodeBlock, Type.ListItem, Type.OrderedList, Type.BulletList]
+
+function isEmphasis(delim: InlineDelimiter) {
+  return delim.type == EmphasisUnderscore || delim.type == EmphasisAsterisk
+}
 
 class FragmentCursor {
   // Index into fragment array
