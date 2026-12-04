@@ -1,12 +1,15 @@
 import ist from "ist"
-import {parser, GFM} from "../dist/index.js"
+import {parser, GFM, InlineContext} from "../dist/index.js"
 
 // Eight times the input must cost about eight times the time; quadratic
 // work costs sixty-four times. The small and large documents are timed
 // alternately and the fastest run of each counts, so a busy machine
-// slows both alike. The bound of 24 leaves room for the rest.
-function linear(unit: string) {
-  let p = parser.configure(GFM), small = unit.repeat(2000), large = unit.repeat(16000)
+// slows both alike. The bound of 24 leaves room for the rest. Work that
+// grows as n^1.5 costs only 22.6 times at eight times the input, so such
+// a shape passes `scale` 64 and a bound of 192 (n^1.5 costs 512 times).
+function linear(unit: string | ((copies: number) => string), scale = 8, bound = 24) {
+  let make = typeof unit == "string" ? (copies: number) => unit.repeat(copies) : unit
+  let p = parser.configure(GFM), small = make(16000 / scale), large = make(16000)
   let bestSmall = Infinity, bestLarge = Infinity
   p.parse(small); p.parse(large)
   for (let i = 0; i < 5; i++) {
@@ -17,7 +20,7 @@ function linear(unit: string) {
     bestSmall = Math.min(bestSmall, mid - start)
     bestLarge = Math.min(bestLarge, performance.now() - mid)
   }
-  ist(bestLarge / bestSmall, 24, "<")
+  ist(bestLarge / bestSmall, bound, "<")
 }
 
 describe("Inline parsing in one long paragraph", () => {
@@ -31,11 +34,113 @@ describe("Inline parsing in one long paragraph", () => {
   it("takes linear time in the number of unclosed declarations", () => linear("a <!X b "))
   it("takes linear time in the number of unopened emphasis closers", () => linear("a* "))
   it("takes linear time in the number of unopened strong closers", () => linear("a__ "))
+  it("takes linear time in the number of unclosed URL autolinks", () => linear("<ab:"))
+  it("takes linear time in the number of unclosed link destinations", () => linear("[a]("))
+  it("takes linear time in the number of unclosed link titles", () => linear("[a](b ("))
+  it("takes linear time in the number of code spans of distinct lengths", () => linear(backtickRuns, 64, 192))
 })
+
+// Backtick runs of lengths 1, 2, 3, … until the text holds about `copies`
+// times eight characters. No run has a closer of its own length.
+function backtickRuns(copies: number) {
+  let out = ""
+  for (let size = 1; out.length < copies * 8; size++) out += "`".repeat(size) + " a "
+  return out
+}
 
 describe("Link start tracking", () => {
   it("never nests a link after an earlier link and a stray bracket", () => {
     ist(parser.parse("[ [b](/u) ] [ [c](/w) ](/x)").toString(),
         "Document(Paragraph(Link(LinkMark,LinkMark,LinkMark,URL,LinkMark),Link(LinkMark,LinkMark,LinkMark,URL,LinkMark)))")
+  })
+})
+
+// The scans behind the linear-time cases reuse what earlier scans found.
+// Each must answer every query, in any order, as a fresh scan would.
+describe("Cached inline scans", () => {
+  let seed = 0
+  let random = (n: number) => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) % n
+  }
+  let space = (ch: string) => ch == " " || ch == "\t" || ch == "\n" || ch == "\r"
+
+  function freshUrlEnd(text: string, start: number) {
+    let depth = 0, pos = start
+    for (let escaped = false; pos < text.length; pos++) {
+      let ch = text[pos]
+      if (space(ch)) break
+      if (escaped) escaped = false
+      else if (ch == "(") depth++
+      else if (ch == ")") { if (!depth) break; depth-- }
+      else if (ch == "\\") escaped = true
+    }
+    return pos
+  }
+  function freshUnescaped(text: string, ch: string, from: number) {
+    for (let pos = from, escaped = false; pos < text.length; pos++) {
+      if (escaped) escaped = false
+      else if (text[pos] == ch) return pos
+      else if (text[pos] == "\\") escaped = true
+    }
+    return -1
+  }
+  function freshBacktickRun(text: string, size: number, from: number) {
+    for (let pos = from; pos < text.length; pos++) {
+      if (text[pos] != "`" || pos && text[pos - 1] == "`") continue
+      let end = pos
+      while (text[end] == "`") end++
+      if (end - pos == size) return pos
+    }
+    return -1
+  }
+  let freshAutolinkStop = (text: string, from: number) => {
+    let m = /[\s>]/g; m.lastIndex = from
+    return m.test(text) ? m.lastIndex - 1 : text.length
+  }
+
+  // Random texts over the characters the scans react to, with every start
+  // a parser could ask about, queried in a random order.
+  function check(alphabet: string[], query: (cx: any, text: string, at: number) => void) {
+    for (let run = 1; run <= 3000; run++) {
+      seed = run
+      let text = ""
+      for (let i = 1 + random(40); i > 0; i--) text += alphabet[random(alphabet.length)]
+      let cx: any = new (InlineContext as any)(parser, text, 0)
+      let starts = Array.from({length: text.length + 1}, (_, i) => i)
+      for (let i = starts.length - 1; i > 0; i--) {
+        let j = random(i + 1);
+        [starts[i], starts[j]] = [starts[j], starts[i]]
+      }
+      for (let at of starts) query(cx, text, at)
+    }
+  }
+
+  it("finds the end of a link destination", () => {
+    check(["(", ")", "(", ")", "x", " ", "\\"], (cx, text, at) => {
+      if (at && text[at - 1] == "\\") return
+      ist(cx.urlEnd(at), freshUrlEnd(text, at))
+    })
+  })
+
+  it("finds the closing character of a link title", () => {
+    check(["\"", "'", ")", "(", "x", " ", "\\"], (cx, text, at) => {
+      if (at && text[at - 1] == "\\") return
+      for (let ch of ["\"", "'", ")"]) ist(cx.unescapedAfter(ch.charCodeAt(0), at), freshUnescaped(text, ch, at))
+    })
+  })
+
+  it("finds the next backtick run of a size", () => {
+    check(["`", "`", "x", " "], (cx, text, at) => {
+      for (let size = 1; size <= 4; size++) ist(cx.backtickRunAfter(size, at), freshBacktickRun(text, size, at))
+    })
+  })
+
+  it("finds where an autolink must close", () => {
+    check([">", "<", "x", " ", "\u00a0", ":"], (cx, text, at) => {
+      ist(cx.autolinkStop(at), freshAutolinkStop(text, at))
+    })
   })
 })

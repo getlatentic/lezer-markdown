@@ -1441,6 +1441,21 @@ try { Punctuation = new RegExp("[\\p{S}|\\p{P}]", "u") } catch (_) {}
 const AutolinkURL = /(?:[a-z][-\w+.]+:[^\s>]+|[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)>/iy
 const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>)/y
 
+const AutolinkStop = /[\s>]/g
+
+// The starts of the maximal backtick runs in `text`, by run length.
+function indexBacktickRuns(text: string) {
+  let runs = new Map<number, number[]>()
+  for (let pos = text.indexOf("`"); pos >= 0; pos = text.indexOf("`", pos)) {
+    let start = pos
+    while (text.charCodeAt(pos) == 96 /* '`' */) pos++
+    let starts = runs.get(pos - start)
+    if (starts) starts.push(start)
+    else runs.set(pos - start, [start])
+  }
+  return runs
+}
+
 // The text a sticky regexp matches at `pos`, or null.
 function matchAt(re: RegExp, text: string, pos: number) {
   re.lastIndex = pos
@@ -1467,26 +1482,21 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96) return -1
     let pos = start + 1
     while (pos < cx.end && cx.char(pos) == 96) pos++
-    let size = pos - start, curSize = 0
-    for (; pos < cx.end; pos++) {
-      if (cx.char(pos) == 96) {
-        curSize++
-        if (curSize == size && cx.char(pos + 1) != 96)
-          return cx.append(elt(Type.InlineCode, start, pos + 1, [
-            elt(Type.CodeMark, start, start + size),
-            elt(Type.CodeMark, pos + 1 - size, pos + 1)
-          ]))
-      } else {
-        curSize = 0
-      }
-    }
-    return -1
+    let size = pos - start, close = cx.backtickRunAfter(size, pos - cx.offset)
+    if (close < 0) return -1
+    let end = close + size + cx.offset
+    return cx.append(elt(Type.InlineCode, start, end, [
+      elt(Type.CodeMark, start, start + size),
+      elt(Type.CodeMark, end - size, end)
+    ]))
   },
 
   HTMLTag(cx, next, start) { // or URL
     if (next != 60 /* '<' */ || start == cx.end - 1) return -1
     let at = start + 1 - cx.offset, {text} = cx
-    let url = matchAt(AutolinkURL, text, at)
+    // Both branches of AutolinkURL end at the first whitespace or `>`
+    // after `at`, so they can only match when that character is `>`.
+    let url = text.charCodeAt(cx.autolinkStop(at)) == 62 /* '>' */ ? matchAt(AutolinkURL, text, at) : null
     if (url) {
       return cx.append(elt(Type.Autolink, start, start + 1 + url.length, [
         elt(Type.LinkMark, start, start + 1),
@@ -1577,12 +1587,12 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
   content.push(elt(Type.LinkMark, startPos - 1, startPos))
   if (next == 40 /* '(' */) {
     let pos = cx.skipSpace(startPos + 1)
-    let dest = parseURL(text, pos - cx.offset, cx.offset), title
+    let dest = parseURL(text, pos - cx.offset, cx.offset, cx), title
     if (dest) {
       pos = cx.skipSpace(dest.to)
       // The destination and title must be separated by whitespace
       if (pos != dest.to) {
-        title = parseLinkTitle(text, pos - cx.offset, cx.offset)
+        title = parseLinkTitle(text, pos - cx.offset, cx.offset, cx)
         if (title) pos = cx.skipSpace(title.to)
       }
     }
@@ -1607,7 +1617,7 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
 // when parsing fails otherwise (for use in the incremental link
 // reference parser).
 
-function parseURL(text: string, start: number, offset: number): null | false | Element {
+function parseURL(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
   if (next == 60 /* '<' */) {
     for (let pos = start + 1, esc = false; pos < text.length; pos++) {
@@ -1618,37 +1628,51 @@ function parseURL(text: string, start: number, offset: number): null | false | E
     }
     return null
   } else {
-    let depth = 0, pos = start
-    for (let escaped = false; pos < text.length; pos++) {
-      let ch = text.charCodeAt(pos)
-      if (space(ch)) {
-        break
-      } else if (escaped) {
-        escaped = false
-      } else if (ch == 40 /* '(' */) {
-        depth++
-      } else if (ch == 41 /* ')' */) {
-        if (!depth) break
-        depth--
-      } else if (ch == 92 /* '\\' */) {
-        escaped = true
-      }
-    }
+    let pos = cx ? cx.urlEnd(start) : urlEnd(text, start)
     return pos > start ? elt(Type.URL, start + offset, pos + offset) : pos == text.length ? null : false
   }
 }
 
-function parseLinkTitle(text: string, start: number, offset: number): null | false | Element {
+// Where a link destination starting at `start` ends: at the first
+// whitespace, or at a `)` that closes no `(` opened after `start`.
+function urlEnd(text: string, start: number) {
+  let depth = 0, pos = start
+  for (let escaped = false; pos < text.length; pos++) {
+    let ch = text.charCodeAt(pos)
+    if (space(ch)) {
+      break
+    } else if (escaped) {
+      escaped = false
+    } else if (ch == 40 /* '(' */) {
+      depth++
+    } else if (ch == 41 /* ')' */) {
+      if (!depth) break
+      depth--
+    } else if (ch == 92 /* '\\' */) {
+      escaped = true
+    }
+  }
+  return pos
+}
+
+function parseLinkTitle(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
   if (next != 39 && next != 34 && next != 40 /* '"\'(' */) return false
   let end = next == 40 ? 41 : next
-  for (let pos = start + 1, escaped = false; pos < text.length; pos++) {
-    let ch = text.charCodeAt(pos)
+  let close = cx ? cx.unescapedAfter(end, start + 1) : unescapedAfter(text, end, start + 1)
+  return close < 0 ? null : elt(Type.LinkTitle, start + offset, close + 1 + offset)
+}
+
+// The first `ch` at or after `from` that no backslash escapes, or -1.
+// `from` must not follow a backslash.
+function unescapedAfter(text: string, ch: number, from: number) {
+  for (let pos = from, escaped = false; pos < text.length; pos++) {
+    let next = text.charCodeAt(pos)
     if (escaped) escaped = false
-    else if (ch == end) return elt(Type.LinkTitle, start + offset, pos + 1 + offset)
-    else if (ch == 92 /* '\\' */) escaped = true
+    else if (next == ch) return pos
+    else if (next == 92 /* '\\' */) escaped = true
   }
-  return null
+  return -1
 }
 
 function parseLinkLabel(text: string, start: number, offset: number, requireNonWS: boolean): null | false | Element {
@@ -1714,6 +1738,88 @@ export class InlineContext {
     let found = this.text.indexOf(closer, from)
     this.closers[closer] = {from, found}
     return found < 0 ? -1 : found + closer.length
+  }
+
+  // The last search for whitespace or `>`: from where, and what it found.
+  private autolinkSearch = {from: -1, found: -1}
+
+  /// @internal
+  /// The text-relative position of the first whitespace (as `\s`
+  /// matches it) or `>` at or after `from`, or the text's length.
+  autolinkStop(from: number) {
+    let last = this.autolinkSearch
+    if (last.from >= 0 && last.from <= from && last.found >= from) return last.found
+    AutolinkStop.lastIndex = from
+    let found = AutolinkStop.test(this.text) ? AutolinkStop.lastIndex - 1 : this.text.length
+    this.autolinkSearch = {from, found}
+    return found
+  }
+
+  // For each `(` a destination scan has passed: the `)` closing it, or
+  // the whitespace or text end that stopped the scan inside it.
+  private parenStops: Map<number, number> | null = null
+
+  /// @internal
+  /// The text-relative end of a link destination starting at `start`,
+  /// as `urlEnd` finds it. Each group in parentheses is scanned once
+  /// and jumped over by later scans.
+  urlEnd(start: number) {
+    let {text} = this, stops = this.parenStops || (this.parenStops = new Map)
+    let open: number[] = [], pos = start, escaped = false
+    for (; pos < text.length; pos++) {
+      let ch = text.charCodeAt(pos)
+      if (space(ch)) break
+      if (escaped) {
+        escaped = false
+      } else if (ch == 40 /* '(' */) {
+        let stop = stops.get(pos)
+        if (stop == null) open.push(pos)
+        else if (text.charCodeAt(stop) == 41 /* ')' */) pos = stop
+        else { pos = stop; break }
+      } else if (ch == 41 /* ')' */) {
+        if (!open.length) break
+        stops.set(open.pop()!, pos)
+      } else if (ch == 92 /* '\\' */) {
+        escaped = true
+      }
+    }
+    for (let o of open) stops.set(o, pos)
+    return pos
+  }
+
+  // The last search per character for `unescapedAfter`.
+  private unescapedSearches: {[ch: number]: {from: number, found: number}} = Object.create(null)
+
+  /// @internal
+  /// The text-relative position of the first `ch` at or after `from`
+  /// that no backslash escapes, or -1. `from` must not follow a
+  /// backslash, so every search agrees on which characters are escaped.
+  unescapedAfter(ch: number, from: number) {
+    let last = this.unescapedSearches[ch]
+    if (last && last.from <= from && (last.found < 0 || last.found >= from)) return last.found
+    let found = unescapedAfter(this.text, ch, from)
+    this.unescapedSearches[ch] = {from, found}
+    return found
+  }
+
+  // The text-relative starts of the backtick runs in the text, by
+  // run length, in order. Built on the first code span search.
+  private backtickRuns: Map<number, number[]> | null = null
+
+  /// @internal
+  /// The text-relative start of the first run of exactly `size`
+  /// backticks at or after `from`, or -1.
+  backtickRunAfter(size: number, from: number) {
+    let runs = this.backtickRuns || (this.backtickRuns = indexBacktickRuns(this.text))
+    let starts = runs.get(size)
+    if (!starts) return -1
+    let lo = 0, hi = starts.length
+    while (lo < hi) {
+      let mid = (lo + hi) >> 1
+      if (starts[mid] < from) lo = mid + 1
+      else hi = mid
+    }
+    return lo < starts.length ? starts[lo] : -1
   }
 
   /// @internal

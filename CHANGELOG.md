@@ -10,7 +10,7 @@ Stop reusing blocks only at a line break. A list item in a quote can end at the 
 
 ### Performance
 
-Inline parsing takes linear time in the number of links, autolinks, inline HTML openers and unopened emphasis closers in a paragraph. Each of these cost quadratic time.
+Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans and unopened emphasis closers in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.
 
 Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
 

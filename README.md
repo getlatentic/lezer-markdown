@@ -6,14 +6,23 @@ parses always match a fresh parse.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, inline HTML and emphasis closers; exact incremental reuse; tight lists reused above an edit |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; tight lists reused above an edit |
 
 ## What changed
 
 - **Links.** `LinkEnd` scanned every earlier inline part for the innermost `[`,
   then walked them all again to mark outer `[` invalid. `InlineContext` now keeps
   the indices of its link starts.
-- **Autolinks.** `hasOpenLink` reads the same index instead of scanning.
+- **Autolinks.** `hasOpenLink` reads the same index instead of scanning. Each
+  `<` ran the `<scheme:…>` regexp to the next whitespace. The regexp can match
+  only where the first whitespace or `>` after the `<` is a `>`, and a cached
+  search finds that character.
+- **Link destinations and titles.** Each `](` scanned to the next whitespace,
+  and each title opened by `(` scanned to the end of the paragraph. A
+  destination scan records where each `(` group ends so later scans jump over
+  it, and title closers are found with a cached search.
+- **Code spans.** Each backtick run searched forward for a run of its own
+  length. The runs are indexed by length on the first search.
 - **Inline HTML.** Each `<` copied the rest of the paragraph, and an unclosed
   `<!--`, `<?`, `<![CDATA[` or `<!X` searched to its end once per opener. Sticky
   regexps match in place, and closers are found with a cached `indexOf`.
