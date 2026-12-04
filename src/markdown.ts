@@ -1532,29 +1532,23 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
 
   LinkEnd(cx, next, start) {
     if (next != 93 /* ']' */) return -1
-    // Scanning back to the next link/image start marker
-    for (let i = cx.parts.length - 1; i >= 0; i--) {
-      let part = cx.parts[i]
-      if (part instanceof InlineDelimiter && (part.type == LinkStart || part.type == ImageStart)) {
-        // If this one has been set invalid (because it would produce
-        // a nested link) or there's no valid link here ignore both.
-        if (!part.side || cx.skipSpace(part.to) == start && !/[(\[]/.test(cx.slice(start + 1, start + 2))) {
-          cx.parts[i] = null
-          return -1
-        }
-        // Finish the content and replace the entire range in
-        // this.parts with the link/image node.
-        let content = cx.takeContent(i)
-        let link = cx.parts[i] = finishLink(cx, content, part.type == LinkStart ? Type.Link : Type.Image, part.from, start + 1)
-        // Set any open-link markers before this link to invalid.
-        if (part.type == LinkStart) for (let j = 0; j < i; j++) {
-          let p = cx.parts[j]
-          if (p instanceof InlineDelimiter && p.type == LinkStart) p.side = Mark.None
-        }
-        return link.to
-      }
+    // The innermost link/image start marker
+    let i = cx.lastLinkStart()
+    if (i < 0) return -1
+    let part = cx.parts[i] as InlineDelimiter
+    // If this one has been set invalid (because it would produce
+    // a nested link) or there's no valid link here ignore both.
+    if (!part.side || cx.skipSpace(part.to) == start && !/[(\[]/.test(cx.slice(start + 1, start + 2))) {
+      cx.parts[i] = null
+      return -1
     }
-    return -1
+    // Finish the content and replace the entire range in
+    // this.parts with the link/image node.
+    let content = cx.takeContent(i)
+    let link = cx.parts[i] = finishLink(cx, content, part.type == LinkStart ? Type.Link : Type.Image, part.from, start + 1)
+    // Set any open-link markers before this link to invalid.
+    if (part.type == LinkStart) cx.invalidateOuterLinkStarts()
+    return link.to
   }
 }
 
@@ -1657,6 +1651,13 @@ function parseLinkLabel(text: string, start: number, offset: number, requireNonW
 export class InlineContext {
   /// @internal
   parts: (Element | InlineDelimiter | null)[] = []
+  // Indices into `parts` of the link and image starts added so far,
+  // innermost last. An entry is stale once its slot in `parts` no
+  // longer holds the delimiter (nulled or cut off by `takeContent`).
+  private linkStarts: number[] = []
+  // Link starts below this index in `linkStarts` are already marked
+  // invalid, so finishing a link only marks the ones above it.
+  private linkStartsInvalidBelow = 0
 
   /// @internal
   constructor(
@@ -1681,8 +1682,35 @@ export class InlineContext {
 
   /// @internal
   append(elt: Element | InlineDelimiter) {
+    if (elt instanceof InlineDelimiter && (elt.type == LinkStart || elt.type == ImageStart))
+      this.linkStarts.push(this.parts.length)
     this.parts.push(elt)
     return elt.to
+  }
+
+  /// @internal
+  /// The index in `parts` of the innermost link or image start, or -1.
+  lastLinkStart() {
+    let starts = this.linkStarts
+    while (starts.length) {
+      let i = starts[starts.length - 1], part = this.parts[i]
+      if (part instanceof InlineDelimiter && (part.type == LinkStart || part.type == ImageStart)) return i
+      starts.pop()
+      if (this.linkStartsInvalidBelow > starts.length) this.linkStartsInvalidBelow = starts.length
+    }
+    return -1
+  }
+
+  /// @internal
+  /// Mark every link start before the innermost one invalid: a link
+  /// may not contain another.
+  invalidateOuterLinkStarts() {
+    let starts = this.linkStarts
+    for (let k = this.linkStartsInvalidBelow; k < starts.length; k++) {
+      let part = this.parts[starts[k]]
+      if (part instanceof InlineDelimiter && part.type == LinkStart) part.side = Mark.None
+    }
+    this.linkStartsInvalidBelow = starts.length
   }
 
   /// Add a [delimiter](#DelimiterType) at this given position. `open`
@@ -1696,11 +1724,7 @@ export class InlineContext {
   /// Returns true when there is an unmatched link or image opening
   /// token before the current position.
   get hasOpenLink() {
-    for (let i = this.parts.length - 1; i >= 0; i--) {
-      let part = this.parts[i]
-      if (part instanceof InlineDelimiter && (part.type == LinkStart || part.type == ImageStart)) return true
-    }
-    return false
+    return this.lastLinkStart() > -1
   }
 
   /// Add an inline element. Returns the end of the element.
