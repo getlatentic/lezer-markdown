@@ -1640,8 +1640,15 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     if (next == 92 /* '\\' */ && cx.char(start + 1) == 10 /* '\n' */)
       return cx.append(elt(Type.HardBreak, start, start + 2))
     if (next == 32) {
-      let pos = start + 1
-      while (cx.char(pos) == 32) pos++
+      // Each run of spaces is scanned once; a later space in it ends
+      // where the run does.
+      if (!(cx.spaceRunFrom < start && start < cx.spaceRunTo)) {
+        let end = start + 1
+        while (cx.char(end) == 32) end++
+        cx.spaceRunFrom = start
+        cx.spaceRunTo = end
+      }
+      let pos = cx.spaceRunTo
       if (cx.char(pos) == 10 && pos >= start + 2)
         return cx.append(elt(Type.HardBreak, start, pos + 1))
     }
@@ -1799,6 +1806,11 @@ export class InlineContext {
   // Link starts below this index in `linkStarts` are already marked
   // invalid, so finishing a link only marks the ones above it.
   private linkStartsInvalidBelow = 0
+  /// @internal
+  /// The last run of spaces the hard break parser scanned.
+  spaceRunFrom = -1
+  /// @internal
+  spaceRunTo = -1
 
   /// @internal
   constructor(

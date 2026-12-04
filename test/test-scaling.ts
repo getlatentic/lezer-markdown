@@ -43,6 +43,7 @@ describe("Inline parsing in one long paragraph", () => {
   it("takes linear time in the number of unclosed CDATA sections", () => linear("a <![CDATA[ b "))
   it("takes linear time in the number of unclosed declarations", () => linear("a <!X b "))
   it("takes linear time in the number of unopened emphasis closers", () => linear("a* "))
+  it("takes linear time in the length of a run of spaces", () => linear(copies => "a" + " ".repeat(copies) + "b"))
   it("takes linear time in the number of unopened strong closers", () => linear("a__ "))
   it("takes linear time in the number of unclosed URL autolinks", () => linear("<ab:"))
   it("takes linear time in the number of unclosed link destinations", () => linear("[a]("))
