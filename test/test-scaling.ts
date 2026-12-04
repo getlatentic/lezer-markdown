@@ -172,9 +172,12 @@ describe("Cached inline scans", () => {
     })
   })
 
-  it("finds the next backtick run of a size", () => {
+  it("finds the run of backticks that closes a run", () => {
     check(["`", "`", "x", " "], (cx, text, at) => {
-      for (let size = 1; size <= 4; size++) ist(cx.backtickRunAfter(size, at), freshBacktickRun(text, size, at))
+      if (text[at] != "`" || at && text[at - 1] == "`") return
+      let end = at
+      while (text[end] == "`") end++
+      ist(cx.closingBacktickRun(at), freshBacktickRun(text, end - at, end))
     })
   })
 

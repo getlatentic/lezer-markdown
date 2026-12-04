@@ -1454,17 +1454,19 @@ const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]
 
 const AutolinkStop = /[\s>]/g
 
-// The starts of the maximal backtick runs in `text`, by run length.
+// For each run of backticks in `text`, by start: the start of the next
+// run of the same length, or -1.
 function indexBacktickRuns(text: string) {
-  let runs = new Map<number, number[]>()
+  let next = new Map<number, number>(), lastOfSize = new Map<number, number>()
   for (let pos = text.indexOf("`"); pos >= 0; pos = text.indexOf("`", pos)) {
     let start = pos
     while (text.charCodeAt(pos) == 96 /* '`' */) pos++
-    let starts = runs.get(pos - start)
-    if (starts) starts.push(start)
-    else runs.set(pos - start, [start])
+    let prev = lastOfSize.get(pos - start)
+    if (prev != null) next.set(prev, start)
+    next.set(start, -1)
+    lastOfSize.set(pos - start, start)
   }
-  return runs
+  return next
 }
 
 // The text a sticky regexp matches at `pos`, or null.
@@ -1493,7 +1495,7 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96) return -1
     let pos = start + 1
     while (pos < cx.end && cx.char(pos) == 96) pos++
-    let size = pos - start, close = cx.backtickRunAfter(size, pos - cx.offset)
+    let size = pos - start, close = cx.closingBacktickRun(start - cx.offset)
     if (close < 0) return -1
     let end = close + size + cx.offset
     return cx.append(elt(Type.InlineCode, start, end, [
@@ -1815,24 +1817,18 @@ export class InlineContext {
     return found
   }
 
-  // The text-relative starts of the backtick runs in the text, by
-  // run length, in order. Built on the first code span search.
-  private backtickRuns: Map<number, number[]> | null = null
+  // Each backtick run's closer, as `indexBacktickRuns` finds them.
+  // Built on the first code span search.
+  private backtickCloses: Map<number, number> | null = null
 
   /// @internal
-  /// The text-relative start of the first run of exactly `size`
-  /// backticks at or after `from`, or -1.
-  backtickRunAfter(size: number, from: number) {
-    let runs = this.backtickRuns || (this.backtickRuns = indexBacktickRuns(this.text))
-    let starts = runs.get(size)
-    if (!starts) return -1
-    let lo = 0, hi = starts.length
-    while (lo < hi) {
-      let mid = (lo + hi) >> 1
-      if (starts[mid] < from) lo = mid + 1
-      else hi = mid
-    }
-    return lo < starts.length ? starts[lo] : -1
+  /// The text-relative start of the next run of as many backticks as
+  /// the run starting at the text-relative position `start`, or -1.
+  /// `start` must begin a run.
+  closingBacktickRun(start: number) {
+    let closes = this.backtickCloses || (this.backtickCloses = indexBacktickRuns(this.text))
+    let close = closes.get(start)
+    return close == null ? -1 : close
   }
 
   /// @internal
