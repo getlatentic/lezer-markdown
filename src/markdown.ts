@@ -1912,6 +1912,22 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
   return elts
 }
 
+// A block's end depends on the line after it, and deciding that
+// line may peek one line further (a table's delimiter row). So a
+// block ending three lines before an edit keeps its end, and reuse
+// may stop at the line break that ends the third line back. Earlier
+// than that, only a blank line is known to end a block.
+function lineBreakBack(from: number, to: number, input: Input) {
+  for (let pos = to, breaks = 0; pos > from;) {
+    let start = Math.max(from, pos - 256)
+    let chunk = input.read(start, pos)
+    for (let i = chunk.length - 1; i >= 0; i--)
+      if (chunk.charCodeAt(i) == 10 && ++breaks == 3) return start + i
+    pos = start
+  }
+  return from
+}
+
 function findBlankLine(from: number, to: number, input: Input) {
   for (let pos = to, inBlank = false; pos > from;) {
     let start = Math.max(from, pos - 256)
@@ -1957,8 +1973,8 @@ class FragmentCursor {
   moveTo(pos: number, lineStart: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || !this.coversLineBreakBefore(lineStart)) return false
-    if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd 
-      ? findBlankLine(this.fragment.from, this.fragment.to, this.input)
+    if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd
+      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input), this.fragment.to, this.input)
       : this.fragment.to
 
     let c = this.cursor

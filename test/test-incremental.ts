@@ -328,6 +328,21 @@ function foo() {
     ist(tree2.toString(), parser.parse(doc2).toString())
   })
 
+  it("reuses the items before an edit in a tight list", () => {
+    let doc = "- top\n" + Array.from({length: 2000}, (_, i) => `  - item ${i} with *some* text\n`).join("")
+    let tree = parser.parse(doc), at = doc.indexOf("\n", doc.length >> 1)
+    let doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, parser.parse(doc2))
+    let old = new Set<Tree>(), shared = 0, sharedTo = 0
+    for (let cur = tree.cursor(); cur.next();) if (cur.tree) old.add(cur.tree)
+    for (let cur = tree2.cursor(); cur.next();) if (cur.tree && old.has(cur.tree) && cur.from >= sharedTo && cur.to <= at) {
+      shared += cur.to - cur.from
+      sharedTo = cur.to
+    }
+    ist(shared, at * 0.8, ">")
+  })
+
   it("matches a fresh parse after random edits", () => {
     let p = parser.configure(GFM)
     let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "~~~", "---", "===",
