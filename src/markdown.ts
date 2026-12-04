@@ -1438,6 +1438,16 @@ const Escapable = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 export let Punctuation = /[!"#$%&'()*+,\-.\/:;<=>?@\[\\\]^_`{|}~\xA1\u2010-\u2027]/
 try { Punctuation = new RegExp("[\\p{S}|\\p{P}]", "u") } catch (_) {}
 
+const AutolinkURL = /(?:[a-z][-\w+.]+:[^\s>]+|[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)>/iy
+const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>)/y
+
+// The text a sticky regexp matches at `pos`, or null.
+function matchAt(re: RegExp, text: string, pos: number) {
+  re.lastIndex = pos
+  let m = re.exec(text)
+  return m ? m[0] : null
+}
+
 const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: number) => number} = {
   Escape(cx, next, start) {
     if (next != 92 /* '\\' */ || start == cx.end - 1) return -1
@@ -1475,23 +1485,32 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
 
   HTMLTag(cx, next, start) { // or URL
     if (next != 60 /* '<' */ || start == cx.end - 1) return -1
-    let after = cx.slice(start + 1, cx.end)
-    let url = /^(?:[a-z][-\w+.]+:[^\s>]+|[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)>/i.exec(after)
+    let at = start + 1 - cx.offset, {text} = cx
+    let url = matchAt(AutolinkURL, text, at)
     if (url) {
-      return cx.append(elt(Type.Autolink, start, start + 1 + url[0].length, [
+      return cx.append(elt(Type.Autolink, start, start + 1 + url.length, [
         elt(Type.LinkMark, start, start + 1),
-        // url[0] includes the closing bracket, so exclude it from this slice
-        elt(Type.URL, start + 1, start + url[0].length),
-        elt(Type.LinkMark, start + url[0].length, start + 1 + url[0].length)
+        // url includes the closing bracket, so exclude it from this slice
+        elt(Type.URL, start + 1, start + url.length),
+        elt(Type.LinkMark, start + url.length, start + 1 + url.length)
       ]))
     }
-    let comment = /^!--(?:-?>|[^]*?-->)/.exec(after)
-    if (comment) return cx.append(elt(Type.Comment, start, start + 1 + comment[0].length))
-    let procInst = /^\?[^]*?\?>/.exec(after)
-    if (procInst) return cx.append(elt(Type.ProcessingInstruction, start, start + 1 + procInst[0].length))
-    let m = /^(?:![A-Z][^]*?>|!\[CDATA\[[^]*?\]\]>|\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>)/.exec(after)
-    if (!m) return -1
-    return cx.append(elt(Type.HTMLTag, start, start + 1 + m[0].length))
+    if (text.startsWith("!--", at)) {
+      let close = text.startsWith(">", at + 3) ? at + 4 : text.startsWith("->", at + 3) ? at + 5 : cx.closerAfter("-->", at + 3)
+      return close < 0 ? -1 : cx.append(elt(Type.Comment, start, close + cx.offset))
+    }
+    if (text.startsWith("?", at)) {
+      let close = cx.closerAfter("?>", at + 1)
+      return close < 0 ? -1 : cx.append(elt(Type.ProcessingInstruction, start, close + cx.offset))
+    }
+    let close = -1
+    if (text.startsWith("![CDATA[", at)) close = cx.closerAfter("]]>", at + 8)
+    else if (text.charCodeAt(at) == 33 /* '!' */ && /[A-Z]/.test(text.charAt(at + 1))) close = cx.closerAfter(">", at + 2)
+    else {
+      let tag = matchAt(HTMLTagBody, text, at)
+      if (tag) close = at + tag.length
+    }
+    return close < 0 ? -1 : cx.append(elt(Type.HTMLTag, start, close + cx.offset))
   },
 
   Emphasis(cx, next, start) {
@@ -1679,6 +1698,23 @@ export class InlineContext {
   /// Get a substring of this inline section. Again uses
   /// document-relative positions.
   slice(from: number, to: number) { return this.text.slice(from - this.offset, to - this.offset) }
+
+  // The last search per closer string: from where, and what it found.
+  private closers: {[closer: string]: {from: number, found: number}} = Object.create(null)
+
+  /// @internal
+  /// The text-relative end of the first `closer` at or after the
+  /// text-relative position `from`, or -1. An unclosed opener makes
+  /// every later search for its closer fail, so a failed or found
+  /// result is reused by later searches it still answers.
+  closerAfter(closer: string, from: number) {
+    let last = this.closers[closer]
+    if (last && last.from <= from && (last.found < 0 || last.found >= from))
+      return last.found < 0 ? -1 : last.found + closer.length
+    let found = this.text.indexOf(closer, from)
+    this.closers[closer] = {from, found}
+    return found < 0 ? -1 : found + closer.length
+  }
 
   /// @internal
   append(elt: Element | InlineDelimiter) {
