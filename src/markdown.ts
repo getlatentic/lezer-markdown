@@ -1909,10 +1909,7 @@ class FragmentCursor {
 
   moveTo(pos: number, lineStart: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
-    // The line break before `pos` must be shared, so that the line
-    // starts in both documents. At the start of the document there is
-    // none, so the fragment must not have been cut open there.
-    if (!this.fragment || (pos ? this.fragment.from > pos - 1 : this.fragment.from > 0 || this.fragment.openStart)) return false
+    if (!this.fragment || !this.coversLineBreakBefore(lineStart)) return false
     if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd 
       ? findBlankLine(this.fragment.from, this.fragment.to, this.input)
       : this.fragment.to
@@ -1926,9 +1923,18 @@ class FragmentCursor {
     let rPos = pos + this.fragment.offset
     while (c.to <= rPos) if (!c.parent()) return false
     for (;;) {
-      if (c.from >= rPos) return this.fragment.from <= lineStart
+      if (c.from >= rPos) return true
       if (!c.childAfter(rPos)) return false
     }
+  }
+
+  // The line break before the line must be shared, so that the line
+  // starts a line in both documents, in the same container context.
+  // At the start of the document there is none, so the fragment must
+  // not have been cut open there.
+  coversLineBreakBefore(lineStart: number) {
+    let frag = this.fragment!
+    return lineStart ? frag.from <= lineStart - 1 : frag.from == 0 && !frag.openStart
   }
 
   matches(hash: number) {

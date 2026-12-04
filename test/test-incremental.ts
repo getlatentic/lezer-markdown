@@ -320,13 +320,27 @@ function foo() {
                                                              [{fromA: 0, toA: 4, fromB: 0, toB: 0}]))
     ist(tree2.toString(), parser.parse(doc2).toString())
   })
+  it("doesn't reuse a block whose line break before it was inserted inside a list item", () => {
+    let doc = "*   \t>\n  ~", tree = parser.parse(doc)
+    let doc2 = doc.slice(0, 2) + "\n" + doc.slice(2)
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(tree),
+                                                             [{fromA: 2, toA: 2, fromB: 2, toB: 3}]))
+    ist(tree2.toString(), parser.parse(doc2).toString())
+  })
+
   it("matches a fresh parse after random edits", () => {
     let p = parser.configure(GFM)
     let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "~~~", "---", "===",
                   "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\"]
     let seed = 0
-    let random = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
-    for (let run = 1; run <= 1000; run++) {
+    // mulberry32: an LCG's low bits repeat with a short period
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let run = 1; run <= 3000; run++) {
       seed = run
       let doc = ""
       for (let i = 6 + random(20); i > 0; i--) doc += pieces[random(pieces.length)]
