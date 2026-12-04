@@ -1771,6 +1771,11 @@ export class InlineContext {
   /// Resolve markers between this.parts.length and from, wrapping matched markers in the
   /// appropriate node and updating the content of this.parts. @internal
   resolveMarkers(from: number) {
+    // Whether an opener matches a closer depends only on the closer's
+    // type, whether it can also open, and its size modulo three. When
+    // no opener matches, later closers with the same key need not look
+    // below where that search ended: openers are only ever removed.
+    let bottoms = new Map<DelimiterType, number[]>()
     // Scan forward, looking for closing tokens
     for (let i = from; i < this.parts.length; i++) {
       let close = this.parts[i]
@@ -1778,9 +1783,12 @@ export class InlineContext {
 
       let emp = close.type == EmphasisUnderscore || close.type == EmphasisAsterisk
       let closeSize = close.to - close.from
+      let typeBottoms = bottoms.get(close.type)
+      if (!typeBottoms) bottoms.set(close.type, typeBottoms = [from, from, from, from, from, from])
+      let key = (close.side & Mark.Open ? 3 : 0) + close.size % 3
       let open: InlineDelimiter | undefined, j = i - 1
       // Continue scanning for a matching opening token
-      for (; j >= from; j--) {
+      for (; j >= typeBottoms[key]; j--) {
         let part = this.parts[j]
         if (part instanceof InlineDelimiter && (part.side & Mark.Open) && part.type == close.type &&
             // Ignore emphasis delimiters where the character count doesn't match
@@ -1790,7 +1798,10 @@ export class InlineContext {
           break
         }
       }
-      if (!open) continue
+      if (!open) {
+        typeBottoms[key] = i
+        continue
+      }
 
       let type = close.type.resolve, content = []
       let start = open.from, end = close.to

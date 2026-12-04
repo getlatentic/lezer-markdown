@@ -29,6 +29,8 @@ describe("Inline parsing in one long paragraph", () => {
   it("takes linear time in the number of unclosed processing instructions", () => linear("a <? b "))
   it("takes linear time in the number of unclosed CDATA sections", () => linear("a <![CDATA[ b "))
   it("takes linear time in the number of unclosed declarations", () => linear("a <!X b "))
+  it("takes linear time in the number of unopened emphasis closers", () => linear("a* "))
+  it("takes linear time in the number of unopened strong closers", () => linear("a__ "))
 })
 
 describe("Link start tracking", () => {
