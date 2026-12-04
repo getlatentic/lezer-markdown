@@ -23,7 +23,9 @@ parses always match a fresh parse.
 - **Incremental reuse.** A block is reused only after a line break that both
   documents share. Upstream reused a block after an edit at position 0, or
   after a line break inserted inside a list item, and kept an indented code
-  block that a fresh parse does not produce.
+  block that a fresh parse does not produce. Reuse also stops only at a line
+  break: a list item in a quote can end at the `>` of a `> ` line, and resuming
+  there read the rest of that line as an empty line and closed the quote.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,

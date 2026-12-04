@@ -2030,18 +2030,22 @@ class FragmentCursor {
       // Taken content must always end in a block, because incremental
       // parsing happens on block boundaries. Never stop directly
       // after an indented code block, since those can continue after
-      // any number of blank lines.
+      // any number of blank lines. Only stop at a line break: a block
+      // inside a quote can end at the `>` of a `> ` line, and resuming
+      // there would read the rest of that line as an empty line.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
+        let blockEnd = cur.to - off
+        let atLineEnd = blockEnd >= cx.to || this.input.read(blockEnd, blockEnd + 1) == "\n"
         // We checked earlier that anon nodes end in a block after
         // which we can stop reuse.
-        if (cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) {
-          end = prevEnd = cur.to - off
+        if ((cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) && atLineEnd) {
+          end = prevEnd = blockEnd
           blockI = prevI = cx.block.children.length
         } else {
           end = prevEnd
           blockI = prevI
-          if (cur.type.id == Type.ListItem) {
-            prevEnd = cur.to - off
+          if (cur.type.id == Type.ListItem && atLineEnd) {
+            prevEnd = blockEnd
             prevI = cx.block.children.length
           }
         }

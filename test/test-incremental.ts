@@ -328,6 +328,23 @@ function foo() {
     ist(tree2.toString(), parser.parse(doc2).toString())
   })
 
+  // A list item in a quote ends at the `>` of a following `> ` line, before
+  // its trailing space. Reuse must not stop there: the parser would read the
+  // rest of that line as an empty line and close the quote.
+  it("doesn't stop reuse in the middle of a quoted blank line", () => {
+    let doc = "> - b\n> - a\n> \n> - c", doc2 = "> - bx\n> - a\n> \n> - c"
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                                             [{fromA: 5, toA: 5, fromB: 5, toB: 6}]))
+    compareTree(tree2, parser.parse(doc2))
+  })
+
+  it("doesn't stop reuse in the middle of a quoted blank line when reusing up to the edit", () => {
+    let doc = ">+\n>+ *\n> \n>+\n>\n~\n]\n", doc2 = doc + "|"
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                                             [{fromA: doc.length, toA: doc.length, fromB: doc.length, toB: doc2.length}], 0))
+    compareTree(tree2, parser.parse(doc2))
+  })
+
   it("reuses the items before an edit in a tight list", () => {
     let doc = "- top\n" + Array.from({length: 2000}, (_, i) => `  - item ${i} with *some* text\n`).join("")
     let tree = parser.parse(doc), at = doc.indexOf("\n", doc.length >> 1)
@@ -346,7 +363,7 @@ function foo() {
   it("matches a fresh parse after random edits", () => {
     let p = parser.configure(GFM)
     let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "~~~", "---", "===",
-                  "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\"]
+                  "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\", "> \n"]
     let seed = 0
     // mulberry32: an LCG's low bits repeat with a short period
     let random = (n: number) => {
@@ -366,9 +383,8 @@ function foo() {
         let next = doc.slice(0, from) + insert + doc.slice(to)
         fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}], 2)
         tree = p.parse(next, fragments)
-        let fresh = p.parse(next).toString()
-        if (tree.toString() != fresh)
-          throw new Error(`Run ${run}: ${JSON.stringify(doc)}, ${from}-${to} to ${JSON.stringify(insert)}\n${tree}\n${fresh}`)
+        try { compareTree(tree, p.parse(next)) }
+        catch (e) { throw new Error(`Run ${run}: ${JSON.stringify(doc)}, ${from}-${to} to ${JSON.stringify(insert)}\n${(e as Error).message}`) }
         doc = next
         fragments = TreeFragment.addTree(tree, fragments)
       }
@@ -381,7 +397,7 @@ function foo() {
   it("matches a fresh parse when several edits reach the fragments before a parse", () => {
     let p = parser.configure(GFM)
     let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "---", "===",
-                  "[x]: /x\n", "[x]", "*", "`", "  ", "para text\n"]
+                  "[x]: /x\n", "[x]", "*", "`", "  ", "para text\n", "> \n"]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -401,8 +417,9 @@ function foo() {
           doc = doc.slice(0, from) + insert + doc.slice(to)
           fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
         }
-        let tree = p.parse(doc, fragments), fresh = p.parse(doc).toString()
-        if (tree.toString() != fresh) throw new Error(`Run ${run}, step ${step}: ${JSON.stringify(doc)}\n${tree}\n${fresh}`)
+        let tree = p.parse(doc, fragments)
+        try { compareTree(tree, p.parse(doc)) }
+        catch (e) { throw new Error(`Run ${run}, step ${step}: ${JSON.stringify(doc)}\n${(e as Error).message}`) }
         fragments = TreeFragment.addTree(tree, fragments)
       }
     }
