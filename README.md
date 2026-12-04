@@ -58,8 +58,9 @@ parses always match a fresh parse, with or without parse ranges.
   searches, and each range's part of a line is read once. An empty node at a
   range's end moved past the gap after it and stretched its parent across the
   gap; it now stays in the range it ends. When the last range was empty, the
-  tree ended at the range before it, so reuse ran past an edit in that range;
-  the tree now ends at the last range's end. A node that crosses a gap was
+  tree ended at the end of the last text, so its fragment ended before an edit
+  in that range and the edit never cut it; the tree now ends at the last
+  range's end. A node that crosses a gap was
   rebuilt with all its children in one flat list, so a parse with a gap in a
   long list reused its items one at a time. The rebuilt children are now
   grouped and balanced.
@@ -70,6 +71,10 @@ parses always match a fresh parse, with or without parse ranges.
   balancing and nested deeper on every edit, so new nodes are grouped before
   balancing. After thousands of appends the tree is at most three levels
   deeper than a fresh parse.
+- **Stopped parses.** Reading the next line can extend an open block, such as
+  a quote, over that line. A parse stopped before processing the line kept the
+  extended end, so its tree claimed text it never parsed. Open blocks now end at
+  the last line the parse processed.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,
