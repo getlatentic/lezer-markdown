@@ -377,6 +377,15 @@ function foo() {
     ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
   })
 
+  it("ends the tree at the end of an empty last range", () => {
+    let doc = "#" + "a".repeat(200) + "\n#", ranges = [{from: 1, to: 202}, {from: 203, to: 203}]
+    let tree = parser.parse(doc, [], ranges)
+    ist(tree.length, 203 - 1)
+    let fragments = TreeFragment.applyChanges([new TreeFragment(1, 1 + tree.length, tree, -1)], [{fromA: 203, toA: 203, fromB: 203, toB: 204}])
+    let doc2 = doc + "b", ranges2 = [{from: 1, to: 202}, {from: 203, to: 204}]
+    ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
+  })
+
   it("parses random ranges as their joined text", () => {
     let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
     let seed = 0

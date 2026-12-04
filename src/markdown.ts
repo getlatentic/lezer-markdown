@@ -972,8 +972,11 @@ export class BlockContext implements PartialParse {
   }
 
   private addGaps(tree: Tree) {
-    return this.ranges.length > 1 ?
-      injectGaps(this.ranges, 0, tree.topNode, this.ranges[0].from, this.reusePlaceholders) : tree
+    if (this.ranges.length == 1) return tree
+    // A parse that read all its text ends at the last range's end, past
+    // any empty ranges after the text.
+    let end = this.lineStart == this.rangeMap.toRelative(this.to) ? this.to : undefined
+    return injectGaps(this.ranges, 0, tree.topNode, this.ranges[0].from, this.reusePlaceholders, end)
   }
 
   /// @internal
@@ -1000,7 +1003,7 @@ export class BlockContext implements PartialParse {
 
 function injectGaps(
   ranges: readonly {from: number, to: number}[], rangeI: number,
-  tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>
+  tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>, end?: number
 ): Tree {
   let rangeEnd = ranges[rangeI].to
   let children: (Tree | TreeBuffer)[] = [], positions: number[] = [], start = tree.from + offset
@@ -1048,7 +1051,7 @@ function injectGaps(
   let makeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) =>
     new Tree(NodeType.none, children, positions, length, hashProp)
   if (isMixed(children)) ({children, positions} = groupRuns(children, positions, makeTree))
-  return new Tree(tree.type, children, positions, tree.to + offset - start, tree.tree ? tree.tree.propValues : undefined)
+  return new Tree(tree.type, children, positions, (end ?? tree.to + offset) - start, tree.tree ? tree.tree.propValues : undefined)
     .balance({makeTree})
 }
 
