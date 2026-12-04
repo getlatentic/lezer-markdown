@@ -313,4 +313,36 @@ function foo() {
                                                   [{fromA: at, toA: at + 1, fromB: at, toB: at}]))
     ist(tree.toString(), p.parse(doc).toString())
   })
+  it("doesn't reuse a block whose start was deleted at the start of the document", () => {
+    let doc = "    - t\nx\n", tree = parser.parse(doc)
+    let doc2 = doc.slice(4)
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(tree),
+                                                             [{fromA: 0, toA: 4, fromB: 0, toB: 0}]))
+    ist(tree2.toString(), parser.parse(doc2).toString())
+  })
+  it("matches a fresh parse after random edits", () => {
+    let p = parser.configure(GFM)
+    let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "~~~", "---", "===",
+                  "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\"]
+    let seed = 0
+    let random = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n }
+    for (let run = 1; run <= 1000; run++) {
+      seed = run
+      let doc = ""
+      for (let i = 6 + random(20); i > 0; i--) doc += pieces[random(pieces.length)]
+      let tree = p.parse(doc), fragments = TreeFragment.addTree(tree)
+      for (let step = 0; step < 12; step++) {
+        let from = random(doc.length + 1), to = Math.min(doc.length, from + (random(3) ? 0 : random(6)))
+        let insert = random(3) ? pieces[random(pieces.length)] : ""
+        let next = doc.slice(0, from) + insert + doc.slice(to)
+        fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}], 2)
+        tree = p.parse(next, fragments)
+        let fresh = p.parse(next).toString()
+        if (tree.toString() != fresh)
+          throw new Error(`Run ${run}: ${JSON.stringify(doc)}, ${from}-${to} to ${JSON.stringify(insert)}\n${tree}\n${fresh}`)
+        doc = next
+        fragments = TreeFragment.addTree(tree, fragments)
+      }
+    }
+  })
 })

@@ -1885,7 +1885,10 @@ class FragmentCursor {
 
   moveTo(pos: number, lineStart: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
-    if (!this.fragment || this.fragment.from > (pos ? pos - 1 : 0)) return false
+    // The line break before `pos` must be shared, so that the line
+    // starts in both documents. At the start of the document there is
+    // none, so the fragment must not have been cut open there.
+    if (!this.fragment || (pos ? this.fragment.from > pos - 1 : this.fragment.from > 0 || this.fragment.openStart)) return false
     if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd 
       ? findBlankLine(this.fragment.from, this.fragment.to, this.input)
       : this.fragment.to
