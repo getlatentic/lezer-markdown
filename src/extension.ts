@@ -165,8 +165,9 @@ export const TaskList: MarkdownConfig = {
 }
 
 const autolinkRE = /(www\.)|(https?:\/\/)|([\w.+-]{1,100}@)|(mailto:|xmpp:)/gy
-const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?(\/[^\s<]*)?/gy
-const lastTwoDomainWords = /[\w-]+\.[\w-]+($|[/:])/
+const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?/y
+const urlPathStop = /[\s<]/g
+const entityRE = /^&(?:#\d+|#x[a-f\d]+|\w+);$/
 const emailRE = /[\w.+-]+@[\w-]+(\.[\w.-]+)+/gy
 const xmppResourceRE = /\/[a-zA-Z\d@.]+/gy
 
@@ -176,22 +177,54 @@ function count(str: string, from: number, to: number, ch: string) {
   return result
 }
 
-function autolinkURLEnd(text: string, from: number) {
+// Each step below looks only at what it removes, so a URL costs time in
+// its own length however many trailing characters it sheds.
+function autolinkURLEnd(cx: InlineContext, from: number) {
+  let {text} = cx
   urlRE.lastIndex = from
   let m = urlRE.exec(text)
-  if (!m || lastTwoDomainWords.exec(m[0])![0].indexOf("_") > -1) return -1
+  if (!m) return -1
+  // The domain's last two words may not hold an underscore.
+  let domain = m[2] ? m[0].slice(0, m[0].length - m[2].length) : m[0]
+  if (domain.slice(domain.lastIndexOf(".", domain.lastIndexOf(".") - 1) + 1).indexOf("_") > -1) return -1
   let end = from + m[0].length
+  if (text[end] == "/") end = cx.firstMatchFrom(urlPathStop, end)
+  let opens = -1, closes = -1, amp
   for (;;) {
-    let last = text[end - 1], m
-    if (/[?!.,:*_~]/.test(last) ||
-        last == ")" && count(text, from, end, ")") > count(text, from, end, "("))
+    let last = text[end - 1]
+    if (/[?!.,:*_~]/.test(last)) {
       end--
-    else if (last == ";" && (m = /&(?:#\d+|#x[a-f\d]+|\w+);$/.exec(text.slice(from, end))))
-      end = from + m.index
-    else
+    } else if (last == ")") {
+      if (opens < 0) { opens = count(text, from, end, "("); closes = count(text, from, end, ")") }
+      if (closes <= opens) break
+      end--
+      closes--
+    } else if (last == ";" && (amp = text.lastIndexOf("&", end - 1)) >= from && entityRE.test(text.slice(amp, end))) {
+      // An entity holds no `&`, so only the last one can start it.
+      end = amp
+    } else {
       break
+    }
   }
   return end
+}
+
+// The end of the longest prefix of `from`..`to` whose brackets come in
+// `[…]` pairs.
+function bracketedPrefixEnd(cx: InlineContext, from: number, to: number) {
+  let pos = from
+  while (pos < to) {
+    let ch = cx.text.charCodeAt(pos)
+    if (ch == 93 /* ']' */) break
+    if (ch == 91 /* '[' */) {
+      let close = cx.closerAfter("]", pos + 1)
+      if (close < 0 || close > to) break
+      pos = close
+    } else {
+      pos++
+    }
+  }
+  return pos
 }
 
 function autolinkEmailEnd(text: string, from: number) {
@@ -215,11 +248,8 @@ export const Autolink: MarkdownConfig = {
       let m = autolinkRE.exec(cx.text), end = -1
       if (!m) return -1
       if (m[1] || m[2]) { // www., http://
-        end = autolinkURLEnd(cx.text, pos + m[0].length)
-        if (end > -1 && cx.hasOpenLink) {
-          let noBracket = /([^\[\]]|\[[^\]]*\])*/.exec(cx.text.slice(pos, end))
-          end = pos + noBracket![0].length
-        }
+        end = autolinkURLEnd(cx, pos + m[0].length)
+        if (end > -1 && cx.hasOpenLink) end = bracketedPrefixEnd(cx, pos, end)
       } else if (m[3]) { // email address
         end = autolinkEmailEnd(cx.text, pos)
       } else { // mailto:/xmpp:

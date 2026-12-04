@@ -1507,7 +1507,7 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     let at = start + 1 - cx.offset, {text} = cx
     // Both branches of AutolinkURL end at the first whitespace or `>`
     // after `at`, so they can only match when that character is `>`.
-    let url = text.charCodeAt(cx.autolinkStop(at)) == 62 /* '>' */ ? matchAt(AutolinkURL, text, at) : null
+    let url = text.charCodeAt(cx.firstMatchFrom(AutolinkStop, at)) == 62 /* '>' */ ? matchAt(AutolinkURL, text, at) : null
     if (url) {
       return cx.append(elt(Type.Autolink, start, start + 1 + url.length, [
         elt(Type.LinkMark, start, start + 1),
@@ -1751,18 +1751,20 @@ export class InlineContext {
     return found < 0 ? -1 : found + closer.length
   }
 
-  // The last search for whitespace or `>`: from where, and what it found.
-  private autolinkSearch = {from: -1, found: -1}
+  // The last search per pattern for `firstMatchFrom`: from where, and
+  // what it found.
+  private searches = new Map<RegExp, {from: number, found: number}>()
 
   /// @internal
-  /// The text-relative position of the first whitespace (as `\s`
-  /// matches it) or `>` at or after `from`, or the text's length.
-  autolinkStop(from: number) {
-    let last = this.autolinkSearch
-    if (last.from >= 0 && last.from <= from && last.found >= from) return last.found
-    AutolinkStop.lastIndex = from
-    let found = AutolinkStop.test(this.text) ? AutolinkStop.lastIndex - 1 : this.text.length
-    this.autolinkSearch = {from, found}
+  /// The text-relative start of the first match of the global regexp
+  /// `re` at or after `from`, or the text's length. Whether `re`
+  /// matches at a position must not depend on where the search starts.
+  firstMatchFrom(re: RegExp, from: number) {
+    let last = this.searches.get(re)
+    if (last && last.from <= from && last.found >= from) return last.found
+    re.lastIndex = from
+    let m = re.exec(this.text), found = m ? m.index : this.text.length
+    this.searches.set(re, {from, found})
     return found
   }
 

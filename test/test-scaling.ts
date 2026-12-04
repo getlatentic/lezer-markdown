@@ -56,6 +56,14 @@ function backtickRuns(copies: number) {
   return out
 }
 
+describe("GFM autolinks in one long paragraph", () => {
+  it("takes linear time in the number of closing parentheses after a URL", () => linear(copies => "www.a.co/" + ")".repeat(copies * 8)))
+  it("takes linear time in the number of entities after a URL", () => linear(copies => "www.a.co/" + "&a;".repeat(copies * 3)))
+  it("takes linear time in the length of a domain", () => linear(copies => "www." + "a".repeat(copies * 4) + "." + "a".repeat(copies * 4) + ".b"))
+  it("takes linear time in the number of URLs inside an open link", () => linear(copies => "[" + "www.a.co/[".repeat(copies)))
+  it("takes linear time in the number of dotted words without an email", () => linear(copies => "a.".repeat(copies * 4)))
+})
+
 describe("Parsing in many ranges", () => {
   // One range per paragraph, with a one-character gap between them.
   function ranged(copies: number) {
@@ -170,9 +178,10 @@ describe("Cached inline scans", () => {
     })
   })
 
-  it("finds where an autolink must close", () => {
+  it("finds the first match of a pattern", () => {
+    let stop = /[\s>]/g
     check([">", "<", "x", " ", "\u00a0", ":"], (cx, text, at) => {
-      ist(cx.autolinkStop(at), freshAutolinkStop(text, at))
+      ist(cx.firstMatchFrom(stop, at), freshAutolinkStop(text, at))
     })
   })
 })

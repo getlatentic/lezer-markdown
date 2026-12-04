@@ -280,4 +280,19 @@ describe("Extension", () => {
 
   test("Autolink (in image)", `
 {P:{Im:{L:![}Link: {URL:http://foo.com/}{L:]}{L:(}{URL:x.jpg}{L:)}}}`)
+
+  test("Autolink (keeps a balanced parenthesis, drops the extra one)", `
+{P:{URL:http://a.b/()})}`)
+
+  test("Autolink (strips only the entity-like tail after the last ampersand)", `
+{P:{URL:www.a.co/&}{Ent:&a;}}`)
+
+  test("Autolink (underscore in the second-to-last domain part)", `
+{P:www.a.b_c.x}`)
+
+  test("Autolink (drops a bracket that closes only after the link)", `
+{P:[ {URL:www.a.co/}[ ]}`)
+
+  test("Autolink (bare path slash)", `
+{P:{URL:www.a.co/}}`)
 })
