@@ -1014,7 +1014,9 @@ function injectGaps(
     }
   }
   for (let ch = tree.firstChild; ch; ch = ch.nextSibling) {
-    movePastNext(ch.from + offset, true)
+    // A node starting at a range's end starts in the next range, unless
+    // it is empty: then it ends the range, as other node ends do.
+    movePastNext(ch.from + offset, ch.to > ch.from)
     let from = ch.from + offset, node, reuse = dummies.get(ch.tree!)
     if (reuse) {
       node = reuse

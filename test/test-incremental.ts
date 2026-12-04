@@ -353,6 +353,12 @@ function foo() {
   // A ranged parse reads the ranges' text joined together, so it must give
   // the tree of that joined text with positions mapped back. A node's start
   // at a range boundary lies in the next range, its end in the one before.
+  it("keeps an empty node at a range's end inside that range", () => {
+    let tree = parser.parse("> X    a\n", [], [{from: 0, to: 2}, {from: 3, to: 7}, {from: 8, to: 9}]), nodes: string[] = []
+    tree.iterate({enter: n => { nodes.push(`${n.name}:${n.from}-${n.to}`) }})
+    ist(nodes.join(" "), "Document:0-9 Blockquote:0-7 QuoteMark:0-1 CodeBlock:7-7 CodeText:7-7")
+  })
+
   it("parses random ranges as their joined text", () => {
     let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
     let seed = 0
