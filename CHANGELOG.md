@@ -6,7 +6,7 @@ Based on @lezer/markdown 1.8.3.
 
 Reuse a block from a tree fragment only after a line break that both documents share. An edit at the start of the document, or a line break inserted inside a list item, could keep an indented code block that a fresh parse does not produce.
 
-Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a line break, since the line continues in the next range, or when an empty node ended the last range. Incremental parses crashed or misplaced nodes after reuse before a gap, gave a block the wrong end after a reused child crossing a gap, counted lines inside gaps when deciding what to reuse, and reused the line after a gap without the line break before it. After reuse, a line that crosses a gap resumed from the wrong position, and the look at the next line ignored the ranges.
+Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a line break, since the line continues in the next range, or when an empty node ended the last range. Incremental parses crashed or misplaced nodes after reuse before a gap, gave a block the wrong end after a reused child crossing a gap, counted lines inside gaps when deciding what to reuse, and reused the line after a gap without the line break before it. After reuse, a line that crosses a gap resumed from the wrong position, and the look at the next line ignored the ranges. An empty node at the end of a range moved past the gap after it, stretching its parent across the gap.
 
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
 
@@ -14,9 +14,11 @@ Stop reusing blocks only at a line break. A list item in a quote can end at the 
 
 Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans and unopened emphasis closers in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.
 
-The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, and in the number of URLs inside an open `[`.
+The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, in the number of URLs ending in `;`, and in the number of URLs inside an open `[`, whatever follows them.
 
-A parse over many ranges takes time in the number of lines plus the number of ranges. Each line walked every range.
+A parse over many ranges takes time in the number of lines plus the number of ranges. Each line walked every range, and a line crossing many ranges searched to its end once per range.
+
+A key in a long list reuses the items around it in groups: ten times as many items cost about 1.4 times as many tree steps. Each item was reused on its own.
 
 Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
 
