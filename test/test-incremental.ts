@@ -639,3 +639,4 @@ function foo() {
                         [{from: 7, to: doc.length}, {from: 0, to: 6}]])
       compareTree(parser.parse(doc, [], ranges), parser.parse(doc, [], union))
   })
+})
