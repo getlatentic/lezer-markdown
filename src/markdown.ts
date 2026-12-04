@@ -302,8 +302,10 @@ function isFencedCode(line: Line) {
   return pos
 }
 
+// A tab after the marker counts as its space, as it does when a line
+// continues a quote (see `DefaultSkipMarkup`).
 function isBlockquote(line: Line) {
-  return line.next != 62 /* '>' */ ? -1 : line.text.charCodeAt(line.pos + 1) == 32 ? 2 : 1
+  return line.next != 62 /* '>' */ ? -1 : space(line.text.charCodeAt(line.pos + 1)) ? 2 : 1
 }
 
 function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean) {

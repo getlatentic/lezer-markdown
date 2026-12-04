@@ -624,4 +624,11 @@ function foo() {
       }
     }
   }).timeout(30000)
-})
+
+  it("parses `>` and a tab alike when they open a quote and when they continue one", () => {
+    let doc = "\n>\t e\n>>", doc2 = ">" + doc
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: 0, toA: 0, fromB: 0, toB: 1}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    ist(parser.parse(">\t e").toString(), "Document(Blockquote(QuoteMark,Paragraph))")
+  })
+
