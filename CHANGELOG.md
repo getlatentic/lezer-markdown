@@ -1,3 +1,15 @@
+## @latentic/lezer-markdown 1.0.0
+
+Based on @lezer/markdown 1.8.3.
+
+### Bug fixes
+
+Reuse a block from a tree fragment only after a line break that both documents share. An edit at the start of the document, or a line break inserted inside a list item, could keep an indented code block that a fresh parse does not produce.
+
+### Performance
+
+Inline parsing takes linear time in the number of links, autolinks, inline HTML openers and unopened emphasis closers in a paragraph. Each of these cost quadratic time.
+
 ## 1.8.3 (2026-11-30)
 
 ### Bug fixes

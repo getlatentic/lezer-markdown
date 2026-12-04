@@ -3,3 +3,5 @@
 .tern-*
 /dist
 /test/*.js
+/bench/upstream/node_modules/
+

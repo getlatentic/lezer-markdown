@@ -1,0 +1,9 @@
+{
+  "name": "lezer-markdown-bench-upstream",
+  "private": true,
+  "description": "The published @lezer/markdown this fork is based on, for pnpm bench",
+  "dependencies": {
+    "@lezer/common": "1.5.7",
+    "@lezer/markdown": "1.8.3"
+  }
+}

@@ -1,7 +1,7 @@
 {
-  "name": "@lezer/markdown",
-  "version": "1.8.3",
-  "description": "Incremental Markdown parser that consumes and emits Lezer trees",
+  "name": "@latentic/lezer-markdown",
+  "version": "1.0.0",
+  "description": "Drop-in @lezer/markdown with linear-time inline parsing and exact incremental reuse",
   "main": "dist/index.cjs",
   "type": "module",
   "exports": {
@@ -26,12 +26,16 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://code.haverbeke.berlin/lezer/markdown.git"
+    "url": "git+https://github.com/getlatentic/lezer-markdown.git"
   },
   "scripts": {
     "watch": "node build.js --watch",
     "prepare": "node build.js",
     "test": "mocha",
-    "build-readme": "node bin/build-readme.cjs"
+    "build-readme": "node bin/build-readme.cjs",
+    "bench": "node build.js && pnpm --dir bench/upstream install --silent && node bench/bench.mjs"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

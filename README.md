@@ -1,3 +1,87 @@
+# @latentic/lezer-markdown
+
+A drop-in copy of [@lezer/markdown](https://code.haverbeke.berlin/lezer/markdown).
+Inline parsing takes linear time in the length of a paragraph, and incremental
+parses always match a fresh parse.
+
+| this package | upstream base | change |
+|---|---|---|
+| 1.0.0 | 1.8.3 | Linear-time links, inline HTML and emphasis closers; two incremental reuse fixes |
+
+## What changed
+
+- **Links.** `LinkEnd` scanned every earlier inline part for the innermost `[`,
+  then walked them all again to mark outer `[` invalid. `InlineContext` now keeps
+  the indices of its link starts.
+- **Autolinks.** `hasOpenLink` reads the same index instead of scanning.
+- **Inline HTML.** Each `<` copied the rest of the paragraph, and an unclosed
+  `<!--`, `<?`, `<![CDATA[` or `<!X` searched to its end once per opener. Sticky
+  regexps match in place, and closers are found with a cached `indexOf`.
+- **Emphasis.** Each closer searched back over every earlier part for an opener.
+  A failed search now bounds later searches with the same key, as in the
+  CommonMark reference algorithm.
+- **Incremental reuse.** A block is reused only after a line break that both
+  documents share. Upstream reused a block after an edit at position 0, or
+  after a line break inserted inside a list item, and kept an indented code
+  block that a fresh parse does not produce.
+
+The parse output is unchanged. Random documents were compared node by node,
+with positions, against the published 1.8.3.
+
+`pnpm bench`, Apple M-series, Node 26, against the published 1.8.3:
+
+| case | upstream 1.8.3 (ms) | this package (ms) |
+|---|---:|---:|
+| key in a 100 KB paragraph | 26.1 | 13.7 |
+| key in a 1 MB paragraph | 1,384 | 140 |
+| 16,000 links in one paragraph | 500 | 31 |
+| 16,000 unclosed `<!--` | 283 | 20 |
+| 16,000 unclosed `<?` | 385 | 16 |
+| 16,000 unopened `a*` | 518 | 8 |
+
+A key in a paragraph still reparses that whole paragraph: the paragraph is the
+unit of inline parsing.
+
+## Use it
+
+CodeMirror's `@codemirror/lang-markdown` imports `@lezer/markdown` by name.
+Replace the package everywhere with an override in the application's root
+`package.json`:
+
+```json
+{
+  "pnpm": {
+    "overrides": {
+      "@lezer/markdown": "npm:@latentic/lezer-markdown@^1.0.0"
+    }
+  }
+}
+```
+
+Confirm that the lockfile has one copy:
+
+```bash
+pnpm why @lezer/markdown   # every path ends in @latentic/lezer-markdown
+```
+
+## Test
+
+```bash
+pnpm install
+pnpm test    # upstream's suite, plus random edits against fresh parses and linear-time checks
+pnpm bench   # the table above; installs the published 1.8.3 in bench/upstream
+```
+
+## Update from upstream
+
+```bash
+git fetch upstream
+git merge upstream/main   # keep this package's name and version in package.json
+pnpm test
+```
+
+---
+
 <!-- /README.md is generated from /src/README.md -->
 
 # @lezer/markdown
