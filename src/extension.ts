@@ -177,18 +177,25 @@ function count(str: string, from: number, to: number, ch: string) {
   return result
 }
 
-// Each step below looks only at what it removes, so a URL costs time in
-// its own length however many trailing characters it sheds.
-function autolinkURLEnd(cx: InlineContext, from: number) {
-  let {text} = cx
+// The end of the domain and path of a URL whose domain starts at
+// `from`, before trailing punctuation is stripped, or -1 when the
+// domain is not one GFM links.
+function urlRawEnd(cx: InlineContext, from: number) {
   urlRE.lastIndex = from
-  let m = urlRE.exec(text)
+  let m = urlRE.exec(cx.text)
   if (!m) return -1
   // The domain's last two words may not hold an underscore.
   let domain = m[2] ? m[0].slice(0, m[0].length - m[2].length) : m[0]
   if (domain.slice(domain.lastIndexOf(".", domain.lastIndexOf(".") - 1) + 1).indexOf("_") > -1) return -1
   let end = from + m[0].length
-  if (text[end] == "/") end = cx.firstMatchFrom(urlPathStop, end)
+  return cx.text[end] == "/" ? cx.firstMatchFrom(urlPathStop, end) : end
+}
+
+// The end of a URL from `from` to `end` once its trailing punctuation,
+// unmatched closing parentheses and entities are stripped. Each step
+// looks only at what it removes, apart from one count of the
+// parentheses, so this takes time in the URL's length.
+function stripURLTail(text: string, from: number, end: number) {
   let opens = -1, closes = -1, amp
   for (;;) {
     let last = text[end - 1]
@@ -199,14 +206,30 @@ function autolinkURLEnd(cx: InlineContext, from: number) {
       if (closes <= opens) break
       end--
       closes--
-    } else if (last == ";" && (amp = text.lastIndexOf("&", end - 1)) >= from && entityRE.test(text.slice(amp, end))) {
-      // An entity holds no `&`, so only the last one can start it.
+    } else if (last == ";" && (amp = entityStart(text, from, end)) >= 0) {
       end = amp
     } else {
       break
     }
   }
   return end
+}
+
+// The start of the entity ending at `end`, at or after `from`, or -1.
+// An entity holds only word characters and `#` between `&` and `;`.
+function entityStart(text: string, from: number, end: number) {
+  let pos = end - 1
+  while (pos > from && /[\w#]/.test(text[pos - 1])) pos--
+  return pos > from && text[pos - 1] == "&" && entityRE.test(text.slice(pos - 1, end)) ? pos - 1 : -1
+}
+
+// The end of a URL starting at `start`, with its domain at `from`,
+// inside an open link: the URL stops at the first bracket it does not
+// close. A bracket can't be stripped from the tail, so when the URL
+// stops at one inside its raw end, the tail needn't be stripped.
+function urlInLinkEnd(cx: InlineContext, start: number, from: number, raw: number) {
+  let end = bracketedPrefixEnd(cx, start, raw)
+  return end < raw ? end : bracketedPrefixEnd(cx, start, stripURLTail(cx.text, from, raw))
 }
 
 // The end of the longest prefix of `from`..`to` whose brackets come in
@@ -248,8 +271,8 @@ export const Autolink: MarkdownConfig = {
       let m = autolinkRE.exec(cx.text), end = -1
       if (!m) return -1
       if (m[1] || m[2]) { // www., http://
-        end = autolinkURLEnd(cx, pos + m[0].length)
-        if (end > -1 && cx.hasOpenLink) end = bracketedPrefixEnd(cx, pos, end)
+        let from = pos + m[0].length, raw = urlRawEnd(cx, from)
+        if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(cx.text, from, raw)
       } else if (m[3]) { // email address
         end = autolinkEmailEnd(cx.text, pos)
       } else { // mailto:/xmpp:

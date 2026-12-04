@@ -62,6 +62,10 @@ describe("GFM autolinks in one long paragraph", () => {
   it("takes linear time in the length of a domain", () => linear(copies => "www." + "a".repeat(copies * 4) + "." + "a".repeat(copies * 4) + ".b"))
   it("takes linear time in the number of URLs inside an open link", () => linear(copies => "[" + "www.a.co/[".repeat(copies)))
   it("takes linear time in the number of dotted words without an email", () => linear(copies => "a.".repeat(copies * 4)))
+  it("takes linear time in the number of URLs ending in `;` without an entity", () => linear(copies => "www.a.b/; ".repeat(copies)))
+  it("takes linear time in the number of URLs in an open link before a `)`", () => linear(copies => "[www.a.b/".repeat(copies) + ")"))
+  it("takes linear time in the number of URLs in an open link before a `;`", () => linear(copies => "[www.a.b/".repeat(copies) + ";"))
+  it("takes linear time in the number of URLs in an open link before trailing dots", () => linear(copies => "[www.a.b/".repeat(copies) + ".".repeat(copies)))
 })
 
 describe("A key in a long list", () => {
