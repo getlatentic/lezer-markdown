@@ -24,6 +24,10 @@
     "@lezer/common": "^1.5.0",
     "@lezer/highlight": "^1.0.0"
   },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/getlatentic/lezer-markdown.git"
