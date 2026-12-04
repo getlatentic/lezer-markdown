@@ -156,6 +156,9 @@ export class Line {
   baseIndent = 0
   /// The string position corresponding to the base indent.
   basePos = 0
+  // The exact column at `basePos`. A tab can carry it past
+  // `baseIndent`.
+  private baseColumn = 0
   /// The number of contexts handled @internal
   depth = 0
   /// Any markers (i.e. block quote markers) parsed for the contexts.
@@ -191,7 +194,7 @@ export class Line {
   /// @internal
   reset(text: string) {
     this.text = text
-    this.baseIndent = this.basePos = this.pos = this.indent = 0
+    this.baseIndent = this.basePos = this.baseColumn = this.pos = this.indent = 0
     this.forwardInner()
     this.depth = 1
     while (this.markers.length) this.markers.pop()
@@ -202,14 +205,26 @@ export class Line {
   /// parsers](#BlockParser.parse) or [markup skipping
   /// functions](#NodeSpec.composite).
   moveBase(to: number) {
+    this.baseColumn = this.columnAt(to)
     this.basePos = to
     this.baseIndent = this.countIndent(to, this.pos, this.indent)
   }
 
   /// Move the line's base position forward to the given _column_.
   moveBaseColumn(indent: number) {
+    let to = this.findColumn(indent)
+    this.baseColumn = this.columnAt(to)
     this.baseIndent = indent
-    this.basePos = this.findColumn(indent)
+    this.basePos = to
+  }
+
+  // The column at `to`, counted from the nearest position before it
+  // whose column is known, so containers skipped one after another on
+  // a line cost the characters they cover.
+  private columnAt(to: number) {
+    if (to >= this.pos) return this.countIndent(to, this.pos, this.indent)
+    if (to >= this.basePos) return this.countIndent(to, this.basePos, this.baseColumn)
+    return this.countIndent(to)
   }
 
   /// Store a composite-block-level marker. Should be called from
@@ -229,11 +244,12 @@ export class Line {
 
   /// Find the position corresponding to the given column.
   findColumn(goal: number) {
-    // `indent` is the exact column at `pos`, so a goal at or past it is
-    // reached from there, and nested containers on one line cost the
-    // characters they cover, not the whole prefix each time.
+    // Start from the furthest position whose known column is at most
+    // the goal, so nested containers cost the characters they cover,
+    // not the whole prefix each time.
     let i = 0, indent = 0
     if (this.indent <= goal) { i = this.pos; indent = this.indent }
+    else if (this.baseColumn <= goal) { i = this.basePos; indent = this.baseColumn }
     for (; i < this.text.length && indent < goal; i++)
       indent += this.text.charCodeAt(i) == 9 ? 4 - indent % 4 : 1
     return i

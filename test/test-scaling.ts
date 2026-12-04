@@ -87,6 +87,16 @@ describe("Containers opened on one line", () => {
   it("takes linear time in the number of quotes and indented list items", () => linear(copies => ">  -  ".repeat(copies / 4), 8, 32))
 })
 
+// Line i of the ladder is a list item nested i levels deep, so each line
+// skips the markup of every container above it.
+describe("Lines inside nested containers", () => {
+  it("take time in the characters they cover", () => linear(copies => {
+    let depth = Math.round(Math.sqrt(copies * 16)), text = ""
+    for (let i = 0; i < depth; i++) text += "  ".repeat(i) + "- a\n"
+    return text
+  }, 64, 192))
+})
+
 describe("A key in a long list", () => {
   // Tree-cursor steps the parser takes to reuse the list around a key in
   // the middle of an `items`-item list.
