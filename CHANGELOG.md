@@ -10,6 +10,8 @@ Reuse a block from a tree fragment only after a line break that both documents s
 
 Inline parsing takes linear time in the number of links, autolinks, inline HTML openers and unopened emphasis closers in a paragraph. Each of these cost quadratic time.
 
+Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
+
 ## 1.8.3 (2026-11-30)
 
 ### Bug fixes

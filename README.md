@@ -6,7 +6,7 @@ parses always match a fresh parse.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, inline HTML and emphasis closers; two incremental reuse fixes |
+| 1.0.0 | 1.8.3 | Linear-time links, inline HTML and emphasis closers; exact incremental reuse; tight lists reused above an edit |
 
 ## What changed
 
@@ -24,6 +24,10 @@ parses always match a fresh parse.
   documents share. Upstream reused a block after an edit at position 0, or
   after a line break inserted inside a list item, and kept an indented code
   block that a fresh parse does not produce.
+- **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
+  to the last blank line, so a key in a tight list reparsed every item above
+  it. A block's end depends on the next line, which may peek one line further,
+  so blocks ending three lines above the edit are reused again.
 
 The parse output is unchanged. Random documents were compared node by node,
 with positions, against the published 1.8.3.
