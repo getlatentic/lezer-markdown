@@ -967,6 +967,9 @@ export class BlockContext implements PartialParse {
   }
 
   private finish() {
+    // Reading the next line can extend an open block over it, but a
+    // stopped parse never processed that line.
+    for (let cx of this.stack) cx.end = Math.min(cx.end, this.prevLineEnd())
     while (this.stack.length > 1) this.finishContext()
     return this.addGaps(this.block.toTree(this.parser.nodeSet, this.lineStart))
   }

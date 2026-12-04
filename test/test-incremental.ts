@@ -386,6 +386,15 @@ function foo() {
     ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
   })
 
+  it("ends a stopped parse's blocks at the last line it read", () => {
+    let doc = "|\n> \n> a\n", parse = parser.startParse(doc), tree: Tree | null
+    parse.stopAt(4)
+    while (!(tree = parse.advance())) {}
+    ist(tree.topNode.getChild("Blockquote")!.to, 4)
+    ist(tree.length, parse.parsedPos, "<=")
+    ist(parser.parse(doc, TreeFragment.addTree(tree, [], true)).toString(), parser.parse(doc).toString())
+  })
+
   it("parses random ranges as their joined text", () => {
     let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
     let seed = 0
