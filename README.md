@@ -57,10 +57,12 @@ parses always match a fresh parse, with or without parse ranges.
   ranges searched to its end once per range. Range lookups are now binary
   searches, and each range's part of a line is read once. An empty node at a
   range's end moved past the gap after it and stretched its parent across the
-  gap; it now stays in the range it ends. A node that crosses a gap was rebuilt
-  with all its children in one flat list, so a parse with a gap in a long list
-  reused its items one at a time. The rebuilt children are now grouped and
-  balanced.
+  gap; it now stays in the range it ends. When the last range was empty, the
+  tree ended at the range before it, so reuse ran past an edit in that range;
+  the tree now ends at the last range's end. A node that crosses a gap was
+  rebuilt with all its children in one flat list, so a parse with a gap in a
+  long list reused its items one at a time. The rebuilt children are now
+  grouped and balanced.
 - **Long lists.** Reuse took the items of a list one at a time, so a key in a
   list cost time in the number of items. A run of items is now taken in the
   groups the tree already holds, each at most a quarter the size of the list
@@ -73,8 +75,10 @@ parses always match a fresh parse, with or without parse ranges.
   it. A block's end depends on the next line, which may peek one line further,
   so blocks ending three lines above the edit are reused again.
 
-The parse output is unchanged. Random documents were compared node by node,
-with positions, against the published 1.8.3.
+Without parse ranges, the parse output is unchanged. Random documents were
+compared node by node, with positions, against the published 1.8.3. With parse
+ranges, the output differs where 1.8.3 crashed or misplaced nodes, and a tree
+whose last range is empty ends at that range's end.
 
 `pnpm bench`, Apple M-series, Node 26, against the published 1.8.3:
 
