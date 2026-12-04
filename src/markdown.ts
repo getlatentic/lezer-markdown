@@ -2159,7 +2159,7 @@ class FragmentCursor {
   moveTo(pos: number, lineStart: number, rangeI: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || !this.coversLineBreakBefore(lineStart, rangeI)) return false
-    if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd
+    if (this.fragmentEnd < 0) this.fragmentEnd = this.openEnd()
       ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.rangeMap),
                       this.fragment.to, this.input, this.rangeMap)
       : this.fragment.to
@@ -2176,6 +2176,14 @@ class FragmentCursor {
       if (c.from >= rPos) return true
       if (!c.childAfter(rPos)) return false
     }
+  }
+
+  // A fragment that is closed but ends before this parse does ended
+  // with the text the last parse read, not with its own content: the
+  // blocks at its end may continue in the text after it.
+  openEnd() {
+    let frag = this.fragment!, {ranges} = this.rangeMap
+    return frag.openEnd || frag.to < ranges[ranges.length - 1].to
   }
 
   // The line break before the line must be shared, so that the line
@@ -2197,7 +2205,7 @@ class FragmentCursor {
   }
 
   takeNodes(cx: BlockContext) {
-    let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.fragment!.openEnd ? 1 : 0)
+    let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.openEnd() ? 1 : 0)
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
     let prevEnd = end, prevI = blockI
     scan: for (;;) {

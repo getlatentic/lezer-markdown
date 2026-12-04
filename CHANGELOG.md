@@ -10,6 +10,8 @@ Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a 
 
 End a stopped parse's open blocks at the last line it processed. Reading the next line could extend a quote over that line, so the stopped tree claimed text it never parsed.
 
+Treat a closed fragment that ends before the new parse ends as open. It ended where the last parse stopped reading, so a block at its end may continue past it. Markdown nested in a fenced block through `parseCode` hit this when the fence's range grew: adding a backtick to an opening fence kept the old split into blocks inside it.
+
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
 
 ### Performance

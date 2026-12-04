@@ -1,6 +1,6 @@
 import {Tree, TreeFragment, IterMode} from "@lezer/common"
 import ist from "ist"
-import {parser, GFM} from "../dist/index.js"
+import {parser, GFM, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -393,6 +393,21 @@ function foo() {
     ist(tree.topNode.getChild("Blockquote")!.to, 4)
     ist(tree.length, parse.parsedPos, "<=")
     ist(parser.parse(doc, TreeFragment.addTree(tree, [], true)).toString(), parser.parse(doc).toString())
+  })
+
+  it("reparses past a closed fragment that ends where the last parse ended", () => {
+    for (let [doc, oldTo] of [["a\nb\n===", 3], ["<div>\nb\n```\n", 7], ["> a\nb\nc", 3]] as const) {
+      let old = parser.parse(doc, [], [{from: 0, to: oldTo}])
+      ist(parser.parse(doc, TreeFragment.addTree(old)).toString(), parser.parse(doc).toString())
+    }
+  })
+
+  it("reparses Markdown nested in a fence whose opening grows", () => {
+    let outer = parser.configure(parseCode({codeParser: () => parser}))
+    let doc = "```md\nx\n\n<div>\n```\n", doc2 = "`" + doc
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(outer.parse(doc)), [{fromA: 0, toA: 0, fromB: 0, toB: 1}])
+    let at = doc2.indexOf("```\n", 4) + 1
+    ist(outer.parse(doc2, fragments).resolveInner(at, 1).name, outer.parse(doc2).resolveInner(at, 1).name)
   })
 
   it("parses random ranges as their joined text", () => {
