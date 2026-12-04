@@ -72,23 +72,34 @@ describe("GFM autolinks in one long paragraph", () => {
 describe("A key in a long list", () => {
   // Tree-cursor steps the parser takes to reuse the list around a key in
   // the middle of an `items`-item list.
-  function cursorSteps(items: number) {
+  // With `gap`, the parse skips one character of an item a quarter of
+  // the way down.
+  function cursorSteps(items: number, gap = false) {
     let lines = Array.from({length: items}, (_, i) => `- list item ${i} with a few words`)
     let doc = lines.join("\n"), at = doc.indexOf(`- list item ${items >> 1} `) + 11
-    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+    let skip = doc.indexOf(`- list item ${items >> 2} `) + 3
+    let ranges = gap ? [{from: 0, to: skip}, {from: skip + 1, to: doc.length}] : undefined
+    let ranges2 = ranges && [ranges[0], {from: skip + 1, to: doc.length + 1}]
+    let fragments = TreeFragment.applyChanges([new TreeFragment(0, doc.length, parser.parse(doc, [], ranges), 0)],
+                                              [{fromA: at, toA: at, fromB: at, toB: at + 1}])
     let proto = Object.getPrototypeOf(parser.parse("- a").cursor()), steps = 0
     let originals = ["yieldNode", "yieldBuf"].map(name => {
       let original = proto[name]
       proto[name] = function(this: any, ...args: any[]) { steps++; return original.apply(this, args) }
       return () => proto[name] = original
     })
-    try { parser.parse(doc.slice(0, at) + "x" + doc.slice(at), fragments) }
+    try { parser.parse(doc.slice(0, at) + "x" + doc.slice(at), fragments, ranges2) }
     finally { for (let restore of originals) restore() }
     return steps
   }
 
   it("reuses the items around it in groups, not one by one", () => {
     let small = cursorSteps(5000), large = cursorSteps(50000)
+    ist(large, small * 2, "<")
+  })
+
+  it("reuses the items around it in groups when the parse has a gap", () => {
+    let small = cursorSteps(5000, true), large = cursorSteps(50000, true)
     ist(large, small * 2, "<")
   })
 })

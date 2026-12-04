@@ -359,6 +359,24 @@ function foo() {
     ist(nodes.join(" "), "Document:0-9 Blockquote:0-7 QuoteMark:0-1 CodeBlock:7-7 CodeText:7-7")
   })
 
+  it("keeps a node that crosses a gap balanced", () => {
+    let depth = (tree: Tree): number => tree.children.reduce((d, ch) => Math.max(d, ch instanceof Tree ? depth(ch) : 1), 0) + 1
+    let width = (tree: Tree): number => tree.children.reduce((w, ch) => Math.max(w, ch instanceof Tree ? width(ch) : 0), tree.children.length)
+    let doc = "para\n\n".repeat(5000), gap = doc.length >> 1
+    let tree = parser.parse(doc, [], [{from: 0, to: gap}, {from: gap + 1, to: doc.length}]), fresh = parser.parse(doc)
+    ist(width(tree), 16, "<=")
+    ist(depth(tree), depth(fresh) + 1, "<=")
+  })
+
+  it("reuses nodes past a gap as they are when the parse has several ranges", () => {
+    let doc = "para\n\n".repeat(60) + "x", a = 5 * 6 + 1, b = 40 * 6 + 1
+    let ranges = [{from: 0, to: a}, {from: a + 1, to: b}, {from: b + 1, to: doc.length}]
+    let tree = parser.parse(doc, [], ranges), at = doc.length, doc2 = doc + "\n- y"
+    let ranges2 = ranges.map(r => ({from: r.from, to: r.to == at ? doc2.length : r.to}))
+    let fragments = TreeFragment.applyChanges([new TreeFragment(0, tree.length, tree, 0)], [{fromA: at, toA: at, fromB: at, toB: doc2.length}])
+    ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
+  })
+
   it("parses random ranges as their joined text", () => {
     let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
     let seed = 0

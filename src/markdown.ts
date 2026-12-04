@@ -1003,7 +1003,7 @@ function injectGaps(
   tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>
 ): Tree {
   let rangeEnd = ranges[rangeI].to
-  let children = [], positions = [], start = tree.from + offset
+  let children: (Tree | TreeBuffer)[] = [], positions: number[] = [], start = tree.from + offset
   function movePastNext(upto: number, inclusive: boolean) {
     while (rangeI < ranges.length - 1 && (inclusive ? upto >= rangeEnd : upto > rangeEnd)) {
       let size = ranges[rangeI + 1].from - rangeEnd
@@ -1013,24 +1013,43 @@ function injectGaps(
       rangeEnd = ranges[rangeI].to
     }
   }
-  for (let ch = tree.firstChild; ch; ch = ch.nextSibling) {
+  // Groups of children that cross no gap are kept whole; only the
+  // groups that cross one are opened.
+  let cur = tree.cursor(IterMode.IncludeAnonymous), depth = 0
+  if (cur.firstChild()) scan: for (;;) {
     // A node starting at a range's end starts in the next range, unless
     // it is empty: then it ends the range, as other node ends do.
-    movePastNext(ch.from + offset, ch.to > ch.from)
-    let from = ch.from + offset, node, reuse = dummies.get(ch.tree!)
+    movePastNext(cur.from + offset, cur.to > cur.from)
+    let crosses = cur.to + offset > rangeEnd
+    if (crosses && cur.type.isAnonymous && cur.firstChild()) {
+      depth++
+      continue
+    }
+    let from = cur.from + offset, node, reuse = cur.tree && dummies.get(cur.tree)
     if (reuse) {
       node = reuse
-    } else if (ch.to + offset > rangeEnd) {
-      node = injectGaps(ranges, rangeI, ch, offset, dummies)
-      movePastNext(ch.to + offset, false)
+    } else if (crosses) {
+      node = injectGaps(ranges, rangeI, cur.node, offset, dummies)
+      movePastNext(cur.to + offset, false)
     } else {
-      node = ch.toTree()
+      node = cur.tree || cur.node.toTree()
     }
     children.push(node)
     positions.push(from - start)
+    while (!cur.nextSibling()) {
+      if (!depth) break scan
+      cur.parent()
+      depth--
+    }
   }
   movePastNext(tree.to + offset, false)
+  let hash = children.find(ch => ch instanceof Tree && ch.prop(NodeProp.contextHash) != null) as Tree | undefined
+  let hashProp: [NodeProp<any>, any][] | undefined = hash && [[NodeProp.contextHash, hash.prop(NodeProp.contextHash)]]
+  let makeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) =>
+    new Tree(NodeType.none, children, positions, length, hashProp)
+  if (isMixed(children)) ({children, positions} = groupRuns(children, positions, makeTree))
   return new Tree(tree.type, children, positions, tree.to + offset - start, tree.tree ? tree.tree.propValues : undefined)
+    .balance({makeTree})
 }
 
 /// Used in the [configuration](#MarkdownConfig.defineNodes) to define
@@ -2185,7 +2204,7 @@ class FragmentCursor {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
-      if (cur.to - off <= cx.ranges[cx.rangeI].to) { // Fits in current range
+      if (cur.to - off <= cx.ranges[cx.rangeMap.rangeAt(cur.from - off)].to) { // Crosses no gap
         cx.addNode(cur.tree!, pos)
       } else {
         // The placeholder spans the node's text without the gaps, so
