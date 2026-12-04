@@ -8,7 +8,9 @@ const expected = [
   "dist/index.cjs", "dist/index.d.cts", "dist/index.d.ts", "dist/index.js",
 ]
 
-const [pack] = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {encoding: "utf8"}))
+// npm 11 prints an array of packs; npm 12 an object keyed by package name.
+const packs = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json", "--ignore-scripts"], {encoding: "utf8"}))
+const pack = Array.isArray(packs) ? packs[0] : Object.values(packs)[0]
 const files = pack.files.map(file => file.path).sort()
 const extra = files.filter(file => !expected.includes(file))
 const missing = expected.filter(file => !files.includes(file))

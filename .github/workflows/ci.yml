@@ -19,4 +19,6 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+      # The npm publish.yml releases with.
+      - run: npm install -g npm@11
       - run: node bin/check-pack.mjs
