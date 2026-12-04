@@ -6,6 +6,8 @@ Based on @lezer/markdown 1.8.3.
 
 Reuse a block from a tree fragment only after a line break that both documents share. An edit at the start of the document, or a line break inserted inside a list item, could keep an indented code block that a fresh parse does not produce.
 
+Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a line break, since the line continues in the next range, or when an empty node ended the last range. Incremental parses crashed or misplaced nodes after reuse before a gap, gave a block the wrong end after a reused child crossing a gap, counted lines inside gaps when deciding what to reuse, and reused the line after a gap without the line break before it.
+
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
 
 ### Performance

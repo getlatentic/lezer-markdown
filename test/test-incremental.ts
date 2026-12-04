@@ -252,6 +252,19 @@ The first X *y* X<
     ist(em.to, 57)
   })
 
+  it("joins a line with the next range when its line break is in a gap", () => {
+    let tree = parser.parse("a\nb", [], [{from: 0, to: 1}, {from: 2, to: 3}])
+    ist(tree.toString(), "Document(Paragraph)")
+    ist(tree.length, 3)
+    ist(tree.topNode.firstChild!.to, 3)
+    ist(parser.parse(">\ni", [], [{from: 0, to: 1}, {from: 2, to: 3}]).toString(), "Document(Blockquote(QuoteMark,Paragraph))")
+  })
+
+  it("places an empty node at the end of the last range", () => {
+    ist(parser.parse("> \n    ", [], [{from: 0, to: 2}, {from: 3, to: 7}]).toString(), "Document(Blockquote(QuoteMark,CodeBlock(CodeText)))")
+    ist(parser.parse("-      ", [], [{from: 0, to: 5}, {from: 6, to: 7}]).toString(), "Document(BulletList(ListItem(ListMark,CodeBlock(CodeText))))")
+  })
+
   it("can reuse nodes at the end of the document", () => {
     let doc = `* List item
 
@@ -279,6 +292,67 @@ function foo() {
     ist(p.from, 7)
     ist(p.to, 8)
   })
+
+  // Parse `doc` in `ranges`, insert `insert` at `at`, and compare an
+  // incremental parse with a fresh one over the shifted ranges. A ranged
+  // parse returns a tree that starts at the first range, so its fragment
+  // is offset by that position, as `parseMixed` builds it.
+  function rangedChange(p: typeof parser, doc: string, ranges: {from: number, to: number}[], at: number, insert: string) {
+    let doc2 = doc.slice(0, at) + insert + doc.slice(at)
+    let ranges2 = ranges.map(r => ({from: r.from > at ? r.from + insert.length : r.from, to: r.to >= at ? r.to + insert.length : r.to}))
+    let tree = p.parse(doc, [], ranges), start = ranges[0].from
+    let fragments = TreeFragment.applyChanges([new TreeFragment(start, start + tree.length, tree, -start)],
+                                              [{fromA: at, toA: at, fromB: at, toB: at + insert.length}], 0)
+    compareTree(p.parse(doc2, fragments, ranges2), p.parse(doc2, [], ranges2))
+  }
+
+  it("places the lines after a gap correctly when reuse stops before it", () => {
+    rangedChange(parser, "a\n\n\n# \na", [{from: 0, to: 2}, {from: 3, to: 8}], 6, "===")
+  })
+
+  it("stays inside the last range after reusing a block before a gap", () => {
+    rangedChange(parser, ">\n\n\n", [{from: 0, to: 2}, {from: 3, to: 4}], 4, "x")
+  })
+
+  it("counts only the lines inside the ranges when reusing above an edit", () => {
+    rangedChange(parser, "> \n> \na\n\n\n\n# a\na", [{from: 0, to: 8}, {from: 11, to: 16}], 12, "x")
+  })
+
+  it("ends a block after a reused child that crosses a gap", () => {
+    rangedChange(parser, ">\n><i=\nb", [{from: 0, to: 3}, {from: 4, to: 5}, {from: 6, to: 8}], 1, "")
+    rangedChange(parser, "\n1.a\n    )", [{from: 1, to: 3}, {from: 4, to: 6}, {from: 7, to: 10}], 0, "- ")
+    rangedChange(parser, "\n>\na\n=", [{from: 0, to: 2}, {from: 3, to: 6}], 0, "> ")
+  })
+
+  it("requires the shared line break before a line that starts a range", () => {
+    rangedChange(parser, "\n> a\n    a\na\n|-|-|\n===", [{from: 4, to: 9}, {from: 16, to: 20}], 9, "\n")
+  })
+
+  // Ranges start and end anywhere, mid-line included, and edits land
+  // anywhere, in gaps included.
+  it("matches a fresh parse after random edits in random ranges", () => {
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
+    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+      seed = run
+      let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
+      let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
+      let ranges: {from: number, to: number}[] = []
+      for (let i = 0; i < cuts.length; i += 2)
+        if (cuts[i + 1] > cuts[i] && (!ranges.length || cuts[i] > ranges[ranges.length - 1].to)) ranges.push({from: cuts[i], to: cuts[i + 1]})
+      if (!ranges.length) continue
+      let at = random(doc.length + 1), insert = inserts[random(inserts.length)]
+      try { rangedChange(p, doc, ranges, at, insert) }
+      catch (e) { throw new Error(`Run ${run}: ${JSON.stringify(doc)} ${JSON.stringify(ranges)} at ${at} ${JSON.stringify(insert)}\n${(e as Error).message}`) }
+    }
+  }).timeout(30000)
 
   it("can reuse anonymous grouping nodes", () => {
     let state = State.start("blah\n\n".repeat(100))

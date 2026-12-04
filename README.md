@@ -2,11 +2,11 @@
 
 A drop-in copy of [@lezer/markdown](https://code.haverbeke.berlin/lezer/markdown).
 Inline parsing takes linear time in the length of a paragraph, and incremental
-parses always match a fresh parse.
+parses always match a fresh parse, with or without parse ranges.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; tight lists reused above an edit |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit |
 
 ## What changed
 
@@ -35,6 +35,11 @@ parses always match a fresh parse.
   block that a fresh parse does not produce. Reuse also stops only at a line
   break: a list item in a quote can end at the `>` of a `> ` line, and resuming
   there read the rest of that line as an empty line and closed the quote.
+- **Parse ranges.** Upstream crashed or misplaced nodes when the parse ranges
+  have gaps: a line break at a range end was counted though the line continues
+  in the next range, reuse before a gap skipped the range check, a node reused
+  across a gap had no length, an empty node at the end of the last range moved
+  past it, and the reuse margins counted lines inside gaps.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,

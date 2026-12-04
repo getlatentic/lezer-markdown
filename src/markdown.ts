@@ -689,7 +689,7 @@ export class BlockContext implements PartialParse {
     this.lineStart = this.absoluteLineStart = this.absoluteLineEnd = ranges[0].from
     this.block = CompositeBlock.create(Type.Document, 0, this.lineStart, 0, 0)
     this.stack = [this.block]
-    this.fragments = fragments.length ? new FragmentCursor(fragments, input) : null
+    this.fragments = fragments.length ? new FragmentCursor(fragments, input, ranges) : null
     this.readLine()
   }
 
@@ -767,6 +767,7 @@ export class BlockContext implements PartialParse {
     if (this.absoluteLineStart < this.to) {
       this.lineStart++
       this.absoluteLineStart++
+      this.moveRangeI()
       this.readLine()
     } else {
       this.atEnd = true
@@ -832,7 +833,9 @@ export class BlockContext implements PartialParse {
       r.end += r.text.length
       if (this.ranges.length > 1) {
         let textOffset = this.absoluteLineStart, rangeI = this.rangeI
-        while (this.ranges[rangeI].to < r.end) {
+        // A line break at a range's end lies in the gap after it, so
+        // the line continues in the next range.
+        while (rangeI < this.ranges.length - 1 && this.ranges[rangeI].to <= r.end) {
           rangeI++
           let nextFrom = this.ranges[rangeI].from
           let after = this.lineChunkAt(nextFrom)
@@ -960,7 +963,7 @@ function injectGaps(
   let rangeEnd = ranges[rangeI].to
   let children = [], positions = [], start = tree.from + offset
   function movePastNext(upto: number, inclusive: boolean) {
-    while (inclusive ? upto >= rangeEnd : upto > rangeEnd) {
+    while (rangeI < ranges.length - 1 && (inclusive ? upto >= rangeEnd : upto > rangeEnd)) {
       let size = ranges[rangeI + 1].from - rangeEnd
       offset += size
       upto += size
@@ -973,6 +976,7 @@ function injectGaps(
     let from = ch.from + offset, node, reuse = dummies.get(ch.tree!)
     if (reuse) {
       node = reuse
+      movePastNext(ch.to + offset, false)
     } else if (ch.to + offset > rangeEnd) {
       node = injectGaps(ranges, rangeI, ch, offset, dummies)
       movePastNext(ch.to + offset, false)
@@ -2023,33 +2027,53 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
 // block ending three lines before an edit keeps its end, and reuse
 // may stop at the line break that ends the third line back. Earlier
 // than that, only a blank line is known to end a block.
-function lineBreakBack(from: number, to: number, input: Input) {
-  for (let pos = to, breaks = 0; pos > from;) {
-    let start = Math.max(from, pos - 256)
-    let chunk = input.read(start, pos)
-    for (let i = chunk.length - 1; i >= 0; i--)
-      if (chunk.charCodeAt(i) == 10 && ++breaks == 3) return start + i
-    pos = start
+//
+// Both searches read only the text inside the parse ranges, as the
+// parser joins it: a gap's line breaks are no lines to the parser.
+
+// The parts of `from`..`to` inside `ranges`, last first.
+function partsBack(from: number, to: number, ranges: readonly {from: number, to: number}[]) {
+  let parts: {from: number, to: number}[] = []
+  for (let i = ranges.length - 1; i >= 0; i--) {
+    let a = Math.max(from, ranges[i].from), b = Math.min(to, ranges[i].to)
+    if (a < b) parts.push({from: a, to: b})
   }
-  return from
+  return parts
 }
 
-function findBlankLine(from: number, to: number, input: Input) {
-  for (let pos = to, inBlank = false; pos > from;) {
-    let start = Math.max(from, pos - 256)
-    let chunk = input.read(start, pos)
-    for (let i = chunk.length - 1; i >= 0; i--) {
-      let ch = chunk.charCodeAt(i)
-      if (ch == 10) {
-        if (inBlank) return start + i
-        inBlank = true
-      } else if (!space(ch) && ch != 62 /* '>' */) {
-        inBlank = false
-      }
+// Calls `f` on each character code of the parsed text in `from`..`to`,
+// last first, until it returns true. Returns that position, or -1.
+function scanBack(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[],
+                  f: (ch: number) => boolean) {
+  for (let part of partsBack(from, to, ranges)) {
+    for (let pos = part.to; pos > part.from;) {
+      let start = Math.max(part.from, pos - 256)
+      let chunk = input.read(start, pos)
+      for (let i = chunk.length - 1; i >= 0; i--) if (f(chunk.charCodeAt(i))) return start + i
+      pos = start
     }
-    pos = start
   }
-  return from
+  return -1
+}
+
+function lineBreakBack(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[]) {
+  let breaks = 0
+  let found = scanBack(from, to, input, ranges, ch => ch == 10 && ++breaks == 3)
+  return found < 0 ? from : found
+}
+
+function findBlankLine(from: number, to: number, input: Input, ranges: readonly {from: number, to: number}[]) {
+  let inBlank = false
+  let found = scanBack(from, to, input, ranges, ch => {
+    if (ch == 10) {
+      if (inBlank) return true
+      inBlank = true
+    } else if (!space(ch) && ch != 62 /* '>' */) {
+      inBlank = false
+    }
+    return false
+  })
+  return found < 0 ? from : found
 }
 
 // These are blocks that can span blank lines, and should thus only be
@@ -2066,7 +2090,8 @@ class FragmentCursor {
   // true, this points at the first block after `pos`.
   cursor: TreeCursor | null = null
 
-  constructor(readonly fragments: readonly TreeFragment[], readonly input: Input) {
+  constructor(readonly fragments: readonly TreeFragment[], readonly input: Input,
+              readonly ranges: readonly {from: number, to: number}[]) {
     if (fragments.length) this.fragment = fragments[this.i++]
   }
 
@@ -2080,7 +2105,8 @@ class FragmentCursor {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || !this.coversLineBreakBefore(lineStart)) return false
     if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd
-      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input), this.fragment.to, this.input)
+      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.ranges),
+                      this.fragment.to, this.input, this.ranges)
       : this.fragment.to
 
     let c = this.cursor
@@ -2099,11 +2125,15 @@ class FragmentCursor {
 
   // The line break before the line must be shared, so that the line
   // starts a line in both documents, in the same container context.
-  // At the start of the document there is none, so the fragment must
-  // not have been cut open there.
+  // At the start of the parsed text there is none, so the fragment
+  // must not have been cut open there. A line starting a later range
+  // follows the line break that ends the range before it.
   coversLineBreakBefore(lineStart: number) {
-    let frag = this.fragment!
-    return lineStart ? frag.from <= lineStart - 1 : frag.from == 0 && !frag.openStart
+    let frag = this.fragment!, {ranges} = this
+    if (lineStart == ranges[0].from) return frag.from <= lineStart && !frag.openStart
+    let lineBreak = lineStart - 1
+    for (let i = 1; i < ranges.length; i++) if (ranges[i].from == lineStart) lineBreak = ranges[i - 1].to - 1
+    return frag.from <= lineBreak
   }
 
   matches(hash: number) {
@@ -2129,7 +2159,10 @@ class FragmentCursor {
       if (cur.to - off <= cx.ranges[cx.rangeI].to) { // Fits in current range
         cx.addNode(cur.tree!, pos)
       } else {
-        let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], 0, cx.block.hashProp)
+        // The placeholder spans the node's text without the gaps, so
+        // the block holding it ends after it.
+        let length = toRelative(cur.to - off, cx.ranges) - pos
+        let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], length, cx.block.hashProp)
         cx.reusePlaceholders.set(dummy, cur.tree!)
         cx.addNode(dummy, pos)
       }
@@ -2138,10 +2171,13 @@ class FragmentCursor {
       // after an indented code block, since those can continue after
       // any number of blank lines. Only stop at a line break: a block
       // inside a quote can end at the `>` of a `> ` line, and resuming
-      // there would read the rest of that line as an empty line.
+      // there would read the rest of that line as an empty line. A
+      // range end is not a line break, since the line continues in the
+      // next range.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
         let blockEnd = cur.to - off
-        let atLineEnd = blockEnd >= cx.to || this.input.read(blockEnd, blockEnd + 1) == "\n"
+        let atLineEnd = blockEnd >= cx.to ||
+          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.ranges.some(r => r.to == blockEnd)
         // We checked earlier that anon nodes end in a block after
         // which we can stop reuse.
         if ((cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) && atLineEnd) {
