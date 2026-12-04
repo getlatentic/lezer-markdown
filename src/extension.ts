@@ -177,16 +177,26 @@ function count(str: string, from: number, to: number, ch: string) {
   return result
 }
 
+// The last domain each inline context rejected.
+const rejectedDomains = new WeakMap<InlineContext, {from: number, to: number}>()
+
 // The end of the domain and path of a URL whose domain starts at
 // `from`, before trailing punctuation is stripped, or -1 when the
 // domain is not one GFM links.
 function urlRawEnd(cx: InlineContext, from: number) {
+  // A domain starting after a dot inside a rejected domain ends where
+  // that one does, with the same last two words, so it is rejected too.
+  let rejected = rejectedDomains.get(cx)
+  if (rejected && from > rejected.from && from < rejected.to && cx.text[from - 1] == ".") return -1
   urlRE.lastIndex = from
   let m = urlRE.exec(cx.text)
   if (!m) return -1
   // The domain's last two words may not hold an underscore.
   let domain = m[2] ? m[0].slice(0, m[0].length - m[2].length) : m[0]
-  if (domain.slice(domain.lastIndexOf(".", domain.lastIndexOf(".") - 1) + 1).indexOf("_") > -1) return -1
+  if (domain.slice(domain.lastIndexOf(".", domain.lastIndexOf(".") - 1) + 1).indexOf("_") > -1) {
+    rejectedDomains.set(cx, {from, to: from + m[0].length})
+    return -1
+  }
   let end = from + m[0].length
   return cx.text[end] == "/" ? cx.firstMatchFrom(urlPathStop, end) : end
 }
