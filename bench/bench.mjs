@@ -44,6 +44,23 @@ function keyInParagraph({parser, TreeFragment}, size, trees) {
   return median(times)
 }
 
+// One typed character in an item in the middle of a list of `items` items.
+function keyInList({parser, TreeFragment}, items) {
+  let lines = Array.from({length: items}, (_, i) => `- list item ${i} with a few words`)
+  let doc = lines.join("\n"), at = doc.indexOf(`- list item ${items >> 1} `) + 11
+  let tree = parser.parse(doc), fragments = TreeFragment.addTree(tree), times = []
+  for (let i = 0; i < 21; i++) {
+    doc = doc.slice(0, at) + "x" + doc.slice(at)
+    fragments = TreeFragment.applyChanges(fragments, [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+    let start = performance.now()
+    tree = parser.parse(doc, fragments)
+    times.push(performance.now() - start)
+    fragments = TreeFragment.addTree(tree, fragments)
+    at++
+  }
+  return median(times)
+}
+
 // A full parse of one paragraph that repeats `unit`.
 function repeated({parser}, unit, count) {
   let doc = unit.repeat(count), times = []
@@ -59,6 +76,7 @@ function repeated({parser}, unit, count) {
 const rows = [
   ["key in a 100 KB paragraph", s => keyInParagraph(s, 100 * 1024)],
   ["key in a 1 MB paragraph", s => keyInParagraph(s, 1024 * 1024)],
+  ["key in a 50,000-item list", s => keyInList(s, 50000)],
   ["16,000 links", s => repeated(s, "a [link](/x) b ", 16000)],
   ["16,000 unclosed `<!--`", s => repeated(s, "a <!-- b ", 16000)],
   ["16,000 unclosed `<?`", s => repeated(s, "a <? b ", 16000)],

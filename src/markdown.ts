@@ -36,10 +36,45 @@ class CompositeBlock {
   toTree(nodeSet: NodeSet, end = this.end) {
     let last = this.children.length - 1
     if (last >= 0) end = Math.max(end, this.positions[last] + this.children[last].length + this.from)
-    return new Tree(nodeSet.types[this.type], this.children, this.positions, end - this.from).balance({
-      makeTree: (children, positions, length) => new Tree(NodeType.none, children, positions, length, this.hashProp)
-    })
+    let makeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) =>
+      new Tree(NodeType.none, children, positions, length, this.hashProp)
+    let {children, positions} = isMixed(this.children) ? groupRuns(this.children, this.positions, makeTree)
+      : {children: this.children, positions: this.positions}
+    return new Tree(nodeSet.types[this.type], children, positions, end - this.from).balance({makeTree})
   }
+}
+
+type MakeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) => Tree
+
+// Whether a block's children mix reused groups of nodes with other
+// nodes. Balancing counts a group that holds anything but groups as
+// one node, so a group taken whole and balanced together with a new
+// node would hide its depth, and repeated edits would nest such groups
+// ever deeper.
+function isMixed(children: readonly (Tree | TreeBuffer)[]) {
+  let groups = 0
+  for (let ch of children) if (ch.type.isAnonymous) groups++
+  return groups > 0 && groups < children.length
+}
+
+// Wrap each run of children that are not groups in a balanced group of
+// its own, so that every child is a group whose size balancing counts.
+function groupRuns(children: readonly (Tree | TreeBuffer)[], positions: readonly number[], makeTree: MakeTree) {
+  let outChildren: (Tree | TreeBuffer)[] = [], outPositions: number[] = []
+  for (let i = 0; i < children.length;) {
+    if (children[i].type.isAnonymous) {
+      outChildren.push(children[i])
+      outPositions.push(positions[i++])
+      continue
+    }
+    let start = i, from = positions[i]
+    while (i < children.length && !children[i].type.isAnonymous) i++
+    let run = children.slice(start, i), runPositions = positions.slice(start, i).map(p => p - from)
+    let length = positions[i - 1] + children[i - 1].length - from
+    outChildren.push(makeTree(run, runPositions, length).balance({makeTree}))
+    outPositions.push(from)
+  }
+  return {children: outChildren, positions: outPositions}
 }
 
 export enum Type {
@@ -2138,17 +2173,17 @@ class FragmentCursor {
   takeNodes(cx: BlockContext) {
     let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.fragment!.openEnd ? 1 : 0)
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
-    // Don't reuse anonymous nodes bigger than ¼ of the current
-    // block's size, to avoid creating lopsided trees.
-    let maxAnonSize = (cx.lineStart - cx.block.from) >> 2
     let prevEnd = end, prevI = blockI
     scan: for (;;) {
+      // Don't reuse anonymous nodes bigger than ¼ of the block before
+      // them, to avoid creating lopsided trees. The limit grows as nodes
+      // are taken, so a long run is taken in a few large groups.
+      let pos = cx.rangeMap.toRelative(cur.from - off)
       if (cur.to - off > Math.min(fragEnd, cx.to) ||
-          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > maxAnonSize || !canStopAfterLastChild(cur.tree))) {
+          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(cur.tree) < 0)) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
-      let pos = cx.rangeMap.toRelative(cur.from - off)
       if (cur.to - off <= cx.ranges[cx.rangeI].to) { // Fits in current range
         cx.addNode(cur.tree!, pos)
       } else {
@@ -2166,20 +2201,19 @@ class FragmentCursor {
       // inside a quote can end at the `>` of a `> ` line, and resuming
       // there would read the rest of that line as an empty line. A
       // range end is not a line break, since the line continues in the
-      // next range.
+      // next range. A group of nodes follows the rule for the block
+      // it ends with, so a run of list items is taken whole.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
-        let blockEnd = cur.to - off
+        let blockEnd = cur.to - off, last = cur.type.isAnonymous ? lastBlockType(cur.tree!) : cur.type.id
         let atLineEnd = blockEnd >= cx.to ||
           this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd)
-        // We checked earlier that anon nodes end in a block after
-        // which we can stop reuse.
-        if ((cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) && atLineEnd) {
+        if (NotLast.indexOf(last) < 0 && atLineEnd) {
           end = prevEnd = blockEnd
           blockI = prevI = cx.block.children.length
         } else {
           end = prevEnd
           blockI = prevI
-          if (cur.type.id == Type.ListItem && atLineEnd) {
+          if (last == Type.ListItem && atLineEnd) {
             prevEnd = blockEnd
             prevI = cx.block.children.length
           }
@@ -2198,13 +2232,15 @@ class FragmentCursor {
   }
 }
 
-function canStopAfterLastChild(tree: Tree) {
+// The type of the block a group of nodes ends with, or -1 when it
+// ends in something else.
+function lastBlockType(tree: Tree) {
   while (tree.type.isAnonymous) {
     let last = tree.children[tree.children.length - 1]
     if (last instanceof Tree) tree = last
-    else return false
+    else return -1
   }
-  return tree.type.is("Block") && NotLast.indexOf(tree.type.id) < 0
+  return tree.type.is("Block") ? tree.type.id : -1
 }
 
 const markdownHighlighting = styleTags({

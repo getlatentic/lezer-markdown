@@ -436,6 +436,17 @@ function foo() {
     ist(depth(state.tree), 6, "<")
   })
 
+  it("keeps a list's tree about as deep as a fresh parse over many appends", () => {
+    let depth = (tree: Tree): number => tree.children.reduce((d, ch) => Math.max(d, ch instanceof Tree ? depth(ch) : 1), 0) + 1
+    let doc = Array.from({length: 200}, (_, i) => `- item ${i}`).join("\n"), tree = parser.parse(doc)
+    for (let i = 0; i < 1000; i++) {
+      let at = doc.length
+      doc += "\n- new"
+      tree = parser.parse(doc, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: doc.length}]))
+    }
+    ist(depth(tree), depth(parser.parse(doc)) + 3, "<=")
+  })
+
   it("doesn't get confused by lookahead from an extension", () => {
     let p = parser.configure(GFM)
     let doc = "x".repeat(122) + "\n\na\na|\n-|", tree = p.parse(doc)

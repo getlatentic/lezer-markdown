@@ -64,6 +64,30 @@ describe("GFM autolinks in one long paragraph", () => {
   it("takes linear time in the number of dotted words without an email", () => linear(copies => "a.".repeat(copies * 4)))
 })
 
+describe("A key in a long list", () => {
+  // Tree-cursor steps the parser takes to reuse the list around a key in
+  // the middle of an `items`-item list.
+  function cursorSteps(items: number) {
+    let lines = Array.from({length: items}, (_, i) => `- list item ${i} with a few words`)
+    let doc = lines.join("\n"), at = doc.indexOf(`- list item ${items >> 1} `) + 11
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+    let proto = Object.getPrototypeOf(parser.parse("- a").cursor()), steps = 0
+    let originals = ["yieldNode", "yieldBuf"].map(name => {
+      let original = proto[name]
+      proto[name] = function(this: any, ...args: any[]) { steps++; return original.apply(this, args) }
+      return () => proto[name] = original
+    })
+    try { parser.parse(doc.slice(0, at) + "x" + doc.slice(at), fragments) }
+    finally { for (let restore of originals) restore() }
+    return steps
+  }
+
+  it("reuses the items around it in groups, not one by one", () => {
+    let small = cursorSteps(5000), large = cursorSteps(50000)
+    ist(large, small * 2, "<")
+  })
+})
+
 describe("Parsing in many ranges", () => {
   // One range per paragraph, with a one-character gap between them.
   function ranged(copies: number) {
