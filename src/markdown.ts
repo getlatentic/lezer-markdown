@@ -21,7 +21,7 @@ class CompositeBlock {
               readonly from: number,
               readonly hash: number,
               public end: number,
-              readonly children: (Tree | TreeBuffer)[],
+              readonly children: Tree[],
               readonly positions: number[]) {
     this.hashProp = [[NodeProp.contextHash, hash]]
   }
@@ -36,7 +36,7 @@ class CompositeBlock {
   toTree(nodeSet: NodeSet, end = this.end) {
     let last = this.children.length - 1
     if (last >= 0) end = Math.max(end, this.positions[last] + this.children[last].length + this.from)
-    let makeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) =>
+    let makeTree: MakeTree = (children, positions, length) =>
       new Tree(NodeType.none, children, positions, length, this.hashProp)
     let {children, positions} = isMixed(this.children) ? groupRuns(this.children, this.positions, makeTree)
       : {children: this.children, positions: this.positions}
@@ -44,14 +44,15 @@ class CompositeBlock {
   }
 }
 
-type MakeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) => Tree
+// The signature `Tree.balance` takes for building its groups.
+type MakeTree = (children: readonly (Tree | TreeBuffer)[], positions: readonly number[], length: number) => Tree
 
 // Whether a block's children mix reused groups of nodes with other
 // nodes. Balancing counts a group that holds anything but groups as
 // one node, so a group taken whole and balanced together with a new
 // node would hide its depth, and repeated edits would nest such groups
 // ever deeper.
-function isMixed(children: readonly (Tree | TreeBuffer)[]) {
+function isMixed(children: readonly Tree[]) {
   let groups = 0
   for (let ch of children) if (ch.type.isAnonymous) groups++
   return groups > 0 && groups < children.length
@@ -59,8 +60,8 @@ function isMixed(children: readonly (Tree | TreeBuffer)[]) {
 
 // Wrap each run of children that are not groups in a balanced group of
 // its own, so that every child is a group whose size balancing counts.
-function groupRuns(children: readonly (Tree | TreeBuffer)[], positions: readonly number[], makeTree: MakeTree) {
-  let outChildren: (Tree | TreeBuffer)[] = [], outPositions: number[] = []
+function groupRuns(children: readonly Tree[], positions: readonly number[], makeTree: MakeTree) {
+  let outChildren: Tree[] = [], outPositions: number[] = []
   for (let i = 0; i < children.length;) {
     if (children[i].type.isAnonymous) {
       outChildren.push(children[i])
@@ -1013,7 +1014,7 @@ function injectGaps(
   tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>, end?: number
 ): Tree {
   let rangeEnd = ranges[rangeI].to
-  let children: (Tree | TreeBuffer)[] = [], positions: number[] = [], start = tree.from + offset
+  let children: Tree[] = [], positions: number[] = [], start = tree.from + offset
   function movePastNext(upto: number, inclusive: boolean) {
     while (rangeI < ranges.length - 1 && (inclusive ? upto >= rangeEnd : upto > rangeEnd)) {
       let size = ranges[rangeI + 1].from - rangeEnd
@@ -1053,9 +1054,9 @@ function injectGaps(
     }
   }
   movePastNext(tree.to + offset, false)
-  let hash = children.find(ch => ch instanceof Tree && ch.prop(NodeProp.contextHash) != null) as Tree | undefined
+  let hash = children.find(ch => ch.prop(NodeProp.contextHash) != null)
   let hashProp: [NodeProp<any>, any][] | undefined = hash && [[NodeProp.contextHash, hash.prop(NodeProp.contextHash)]]
-  let makeTree = (children: (Tree | TreeBuffer)[], positions: number[], length: number) =>
+  let makeTree: MakeTree = (children, positions, length) =>
     new Tree(NodeType.none, children, positions, length, hashProp)
   if (isMixed(children)) ({children, positions} = groupRuns(children, positions, makeTree))
   return new Tree(tree.type, children, positions, (end ?? tree.to + offset) - start, tree.tree ? tree.tree.propValues : undefined)
