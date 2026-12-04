@@ -17,11 +17,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: The tag must be on main
+      # The tip, not any commit on main: an older commit can carry the same
+      # version with different contents, and a version is published once.
+      - name: The tag must be the tip of main
         run: |
           git fetch --quiet origin main
-          git merge-base --is-ancestor "${{ github.sha }}" origin/main || {
-            echo "::error::${{ github.ref_name }} is not on main"
+          [ "${{ github.sha }}" = "$(git rev-parse origin/main)" ] || {
+            echo "::error::${{ github.ref_name }} is not the tip of main"
             exit 1
           }
       - name: The tag must match the package version
@@ -51,6 +53,7 @@ jobs:
       # Trusted publishing needs npm >= 11.5.1, newer than Node 22 bundles.
       - run: npm install -g npm@latest
       - run: pnpm install --frozen-lockfile
+      - run: node bin/check-pack.mjs
       - run: |
           version="${GITHUB_REF_NAME#v}"
           if npm view "@latentic/lezer-markdown@$version" version >/dev/null 2>&1; then

@@ -84,6 +84,24 @@ git merge upstream/main   # keep this package's name and version in package.json
 pnpm test
 ```
 
+## Release
+
+A version is published once and can never be replaced.
+
+1. Bump `version` in `package.json` and add a CHANGELOG entry, then merge to `main`.
+2. Tag the tip of `main` and push the tag:
+
+   ```bash
+   git tag v1.0.1 && git push origin v1.0.1
+   ```
+
+   `.github/workflows/publish.yml` runs the tests, checks that the tag is the tip of `main` and matches the version, checks the tarball with `bin/check-pack.mjs`, and publishes through npm trusted publishing.
+
+The first version is published by hand, because npm configures a trusted publisher only for a package that exists:
+
+1. `npm login`, then `npm publish` from `main`.
+2. On npmjs.com, in the package's settings, add a trusted publisher: GitHub Actions, repository `getlatentic/lezer-markdown`, workflow `publish.yml`, with `npm publish` allowed. A trusted publisher expires after 2 days without a successful publish.
+
 ---
 
 <!-- /README.md is generated from /src/README.md -->

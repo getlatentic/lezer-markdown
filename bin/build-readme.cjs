@@ -35,4 +35,8 @@ function buildReadme() {
   return template.replace(/\n@\w+(?=\n|$)/g, _ => pieces[i++])
 }
 
-fs.writeFileSync(join(root, "README.md"), buildReadme())
+// This fork's own notes sit above the generated part; keep them.
+const marker = "<!-- /README.md is generated from /src/README.md -->"
+let current = fs.readFileSync(join(root, "README.md"), "utf8")
+let notes = current.includes(marker) ? current.slice(0, current.indexOf(marker)) : ""
+fs.writeFileSync(join(root, "README.md"), notes + buildReadme())
