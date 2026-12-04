@@ -77,10 +77,13 @@ describe("GFM autolinks in one long paragraph", () => {
 })
 
 // Past a few thousand levels, collecting the deep tree costs more than
-// parsing it, so these stay below that.
+// parsing it, so these stay below that. Collection still adds pauses
+// that grow with the heap, which pushed the ratio to 26 once in a full
+// run. Alone it measures 8 to 10, and 50 to 65 when each container
+// counts columns from the line's start, so the bound is 32.
 describe("Containers opened on one line", () => {
-  it("takes linear time in the number of quotes and list items", () => linear(copies => "> - ".repeat(copies / 4)))
-  it("takes linear time in the number of quotes and indented list items", () => linear(copies => ">  -  ".repeat(copies / 4)))
+  it("takes linear time in the number of quotes and list items", () => linear(copies => "> - ".repeat(copies / 4), 8, 32))
+  it("takes linear time in the number of quotes and indented list items", () => linear(copies => ">  -  ".repeat(copies / 4), 8, 32))
 })
 
 describe("A key in a long list", () => {
