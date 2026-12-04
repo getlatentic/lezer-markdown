@@ -6,7 +6,7 @@ parses always match a fresh parse, with or without parse ranges.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit |
 
 ## What changed
 
@@ -22,7 +22,13 @@ parses always match a fresh parse, with or without parse ranges.
   destination scan records where each `(` group ends so later scans jump over
   it, and title closers are found with a cached search.
 - **Code spans.** Each backtick run searched forward for a run of its own
-  length. The runs are indexed by length on the first search.
+  length. One pass on the first search links each run to the next run of the
+  same length, so each later search is one lookup.
+- **GFM autolinks.** The `Autolink` extension rescanned a URL's tail once for
+  each trailing `)` and each trailing entity, checked every domain part for an
+  underscore, and searched to the end of the paragraph for a `]` after each URL
+  inside an open `[`. It now counts the parentheses once, looks only at the last
+  `&` and the last two domain parts, and finds `]` with a cached search.
 - **Inline HTML.** Each `<` copied the rest of the paragraph, and an unclosed
   `<!--`, `<?`, `<![CDATA[` or `<!X` searched to its end once per opener. Sticky
   regexps match in place, and closers are found with a cached `indexOf`.
@@ -39,7 +45,11 @@ parses always match a fresh parse, with or without parse ranges.
   have gaps: a line break at a range end was counted though the line continues
   in the next range, reuse before a gap skipped the range check, a node reused
   across a gap had no length, an empty node at the end of the last range moved
-  past it, and the reuse margins counted lines inside gaps.
+  past it, and the reuse margins counted lines inside gaps. A line that crosses
+  a gap was resumed from the wrong position after reuse, and the look at the
+  next line ignored the ranges. Each line also walked every range, so a parse
+  over many ranges took time in lines times ranges. Range lookups are now
+  binary searches.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,
