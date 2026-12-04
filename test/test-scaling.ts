@@ -15,12 +15,14 @@ function linear(unit: string | ((copies: number) => string), scale = 8, bound = 
 }
 
 // Times the work `prepare(copies)` returns at 16000 / `scale` and 16000
-// copies, as `linear` describes.
+// copies, as `linear` describes. A small run can take a millisecond, so
+// the pairs repeat for at least 100 ms: one pause on a busy machine then
+// cannot spoil every sample.
 function scales(prepare: (copies: number) => () => void, scale = 8, bound = 24) {
   let small = prepare(16000 / scale), large = prepare(16000)
   let bestSmall = Infinity, bestLarge = Infinity
   small(); large()
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0, begin = performance.now(); i < 5 || (i < 50 && performance.now() - begin < 100); i++) {
     let start = performance.now()
     small()
     let mid = performance.now()
