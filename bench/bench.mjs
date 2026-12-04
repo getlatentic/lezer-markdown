@@ -8,14 +8,18 @@ import {dirname, join} from "path"
 
 const here = dirname(fileURLToPath(import.meta.url))
 
-function side(dir) {
+function side(dir, markdown) {
   let require = createRequire(join(dir, "package.json"))
-  let {parser, GFM} = require("@lezer/markdown")
+  let {parser, GFM} = require(markdown)
   let {TreeFragment} = require("@lezer/common")
   return {parser: parser.configure(GFM), TreeFragment}
 }
 
-const sides = {"upstream 1.8.3": side(join(here, "upstream")), "this build": side(join(here, ".."))}
+// This package does not depend on itself, so its side loads the build directly.
+const sides = {
+  "upstream 1.8.3": side(join(here, "upstream"), "@lezer/markdown"),
+  "this build": side(join(here, ".."), "./dist/index.cjs"),
+}
 
 function median(times) {
   times.sort((a, b) => a - b)
@@ -23,7 +27,7 @@ function median(times) {
 }
 
 // One typed character in the middle of a document that is one paragraph.
-function keyInParagraph({parser, TreeFragment}, size) {
+function keyInParagraph({parser, TreeFragment}, size, trees) {
   let line = "Some prose with *emphasis*, a [link](/x) and `code` in it, then more words.\n"
   let doc = line.repeat(Math.ceil(size / line.length))
   let tree = parser.parse(doc), fragments = TreeFragment.addTree(tree), times = []
@@ -36,6 +40,7 @@ function keyInParagraph({parser, TreeFragment}, size) {
     times.push(performance.now() - start)
     fragments = TreeFragment.addTree(tree, fragments)
   }
+  trees?.push(tree)
   return median(times)
 }
 
@@ -59,6 +64,11 @@ const rows = [
   ["16,000 unclosed `<?`", s => repeated(s, "a <? b ", 16000)],
   ["16,000 unopened `a*`", s => repeated(s, "a* ", 16000)],
 ]
+
+// Both sides must build the same tree, or the timings compare different work.
+let trees = []
+for (let s of Object.values(sides)) keyInParagraph(s, 100 * 1024, trees)
+if (String(trees[0]) != String(trees[1])) throw new Error("the two sides parse the edited paragraph differently")
 
 console.log(`| case | ${Object.keys(sides).join(" (ms) | ")} (ms) |`)
 console.log(`|---|${Object.keys(sides).map(() => "---:").join("|")}|`)
