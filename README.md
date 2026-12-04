@@ -28,10 +28,12 @@ parses always match a fresh parse, with or without parse ranges.
   each trailing `)` and each trailing entity, checked every domain part for an
   underscore, and searched to the end of the paragraph for a `]` after each URL
   inside an open `[`. A URL ending in `;` searched back to the paragraph's start
-  for an `&`. It now counts the parentheses once, reads back only over the
-  characters an entity can hold, looks only at the last two domain parts, and
-  finds `]` with a cached search. Inside an open `[`, a URL that stops at a
-  bracket skips stripping its tail, since a bracket is never stripped.
+  for an `&`. A URL starting inside a domain rejected for an underscore read
+  that domain again. It now counts the parentheses once, reads back only over
+  the characters an entity can hold, looks only at the last two domain parts,
+  skips URL starts inside a rejected domain, and finds `]` with a cached
+  search. Inside an open `[`, a URL that stops at a bracket skips stripping its
+  tail, since a bracket is never stripped.
 - **Inline HTML.** Each `<` copied the rest of the paragraph, and an unclosed
   `<!--`, `<?`, `<![CDATA[` or `<!X` searched to its end once per opener. Sticky
   regexps match in place, and closers are found with a cached `indexOf`.
@@ -55,13 +57,17 @@ parses always match a fresh parse, with or without parse ranges.
   ranges searched to its end once per range. Range lookups are now binary
   searches, and each range's part of a line is read once. An empty node at a
   range's end moved past the gap after it and stretched its parent across the
-  gap; it now stays in the range it ends.
+  gap; it now stays in the range it ends. A node that crosses a gap was rebuilt
+  with all its children in one flat list, so a parse with a gap in a long list
+  reused its items one at a time. The rebuilt children are now grouped and
+  balanced.
 - **Long lists.** Reuse took the items of a list one at a time, so a key in a
   list cost time in the number of items. A run of items is now taken in the
   groups the tree already holds, each at most a quarter the size of the list
   before it. A group mixing reused groups with new nodes hid its depth from
   balancing and nested deeper on every edit, so new nodes are grouped before
-  balancing; the tree stays within two levels of a fresh parse.
+  balancing. After thousands of appends the tree is at most three levels
+  deeper than a fresh parse.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,
@@ -74,13 +80,13 @@ with positions, against the published 1.8.3.
 
 | case | upstream 1.8.3 (ms) | this package (ms) |
 |---|---:|---:|
-| key in a 100 KB paragraph | 26.1 | 13.7 |
-| key in a 1 MB paragraph | 1,384 | 140 |
-| key in a 50,000-item list | 175 | 0.6 |
-| 16,000 links in one paragraph | 500 | 31 |
-| 16,000 unclosed `<!--` | 283 | 20 |
-| 16,000 unclosed `<?` | 385 | 16 |
-| 16,000 unopened `a*` | 518 | 8 |
+| key in a 100 KB paragraph | 28.1 | 13.6 |
+| key in a 1 MB paragraph | 1,481 | 158 |
+| key in a 50,000-item list | 166 | 0.8 |
+| 16,000 links in one paragraph | 522 | 33 |
+| 16,000 unclosed `<!--` | 284 | 20 |
+| 16,000 unclosed `<?` | 386 | 16 |
+| 16,000 unopened `a*` | 554 | 7 |
 
 A key in a paragraph still reparses that whole paragraph: the paragraph is the
 unit of inline parsing.
