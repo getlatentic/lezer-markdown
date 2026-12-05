@@ -3626,6 +3626,16 @@ _bar_
     if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
   })
 
+  // Each line of an indented code block needs four columns past its own
+  // containers' indentation, which can differ from the first line's.
+  test("Ends indented code by each line's own quote indentation", `
+{Q:{q:>}     {CB:{cT:code}}
+   {q:>}   {P:x}}`)
+
+  test("Ends indented code by each line's own quote indentation after a tab", `
+{Q:{q:>}		{CB:{cT:code}}
+  {q:>}   {P:x}}`)
+
   // A `>` indented four or more columns is no quote marker.
   test("Doesn't continue a quote at a marker indented four columns", `
 {Q:{q:>} {P:a

@@ -460,7 +460,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
       if (line.pos == line.text.length) { // Empty
         addCodeText(pendingMarks, cx.lineStart - 1, cx.lineStart)
         for (let m of line.markers) pendingMarks.push(m)
-      } else if (line.indent < base) {
+      } else if (line.indent < line.baseIndent + 4) {
         break
       } else {
         if (pendingMarks.length) {
