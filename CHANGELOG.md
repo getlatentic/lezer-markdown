@@ -16,6 +16,8 @@ A tab after a quote's `>` fills the marker's one column of space and leaves the 
 
 A line holding only space after a container's markup is blank, so it starts no code block, however far a tab or spaces indent it. 1.8.3 gave `>      ` or `-      ` an empty code block.
 
+A `>` indented four or more columns past its container's content continues no quote. 1.8.3 read it as a quote marker, so `> a` followed by `    > b` put a quote mark inside the paragraph.
+
 Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
 
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.

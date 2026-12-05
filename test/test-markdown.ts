@@ -3625,4 +3625,13 @@ _bar_
     let tree = parser.parse(doc).toString()
     if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
   })
+
+  // A `>` indented four or more columns is no quote marker.
+  test("Doesn't continue a quote at a marker indented four columns", `
+{Q:{q:>} {P:a
+    > b}}`)
+
+  test("Doesn't continue quoted code at a marker indented four columns", `
+{Q:{q:>}     {CB:{cT:foo}}}
+    {CB:{cT:> bar}}`)
 })

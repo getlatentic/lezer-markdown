@@ -279,7 +279,8 @@ function skipForList(bl: CompositeBlock, cx: BlockContext, line: Line) {
 
 const DefaultSkipMarkup: {[type: number]: (bl: CompositeBlock, cx: BlockContext, line: Line) => boolean} = {
   [Type.Blockquote](bl, cx, line) {
-    if (line.next != 62 /* '>' */) return false
+    // A `>` indented four columns past the container's content is text.
+    if (line.next != 62 /* '>' */ || line.indent >= line.baseIndent + 4) return false
     line.markers.push(elt(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1))
     skipQuoteMark(line)
     bl.end = cx.lineStart + line.text.length
