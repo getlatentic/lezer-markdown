@@ -16,6 +16,8 @@ A tab after a quote's `>` fills the marker's one column of space and leaves the 
 
 A line holding only space after a container's markup is blank, so it starts no code block, however far a tab or spaces indent it. 1.8.3 gave `>      ` or `-      ` an empty code block.
 
+A list item whose marker is followed only by space starts empty, however many spaces follow, so a blank line after it ends the item. 1.8.3 treated `-  ` as an item with content, and `-  \n\n  foo` put `foo` inside it.
+
 A `>` indented four or more columns past its container's content continues no quote. 1.8.3 read it as a quote marker, so `> a` followed by `    > b` put a quote mark inside the paragraph.
 
 Each line of an indented code block needs four columns past its own containers' indentation. 1.8.3 measured every line against the first one, whose quote marker can sit at a different column, so `>     code` followed by `   >   x` kept `x` in the code.

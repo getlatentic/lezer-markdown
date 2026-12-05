@@ -3626,6 +3626,13 @@ _bar_
     if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
   })
 
+  // A list item whose marker is followed only by space starts with a blank
+  // line, so a blank line after it ends the item.
+  for (let doc of ["-  \n\n  foo", "-      \n\n  foo", "1.   \n\n   foo", "* \t \n\n  foo"]) it(`ends the empty item ${JSON.stringify(doc)} at a blank line`, () => {
+    let tree = parser.parse(doc).toString()
+    if (!/^Document\((Bullet|Ordered)List\(ListItem\(ListMark\)\),Paragraph\)$/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
+
   // Each line of an indented code block needs four columns past its own
   // containers' indentation, which can differ from the first line's.
   test("Ends indented code by each line's own quote indentation", `
