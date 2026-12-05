@@ -841,13 +841,13 @@ export function lineLocalEnd<F extends Function>(f: F): F {
 // The key naming a leaf's parsers when none of them will change state
 // again, or null.
 function settledKey(leaf: LeafBlock) {
-  let key = ""
+  let parts: string[] = []
   for (let parser of leaf.parsers) {
     let part = parser.settledKey ? parser.settledKey() : null
     if (part == null) return null
-    key += part
+    parts.push(part)
   }
-  return key
+  return parts.join(" ")
 }
 
 const scanLineResult = {text: "", end: 0}
@@ -2210,7 +2210,8 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
       return cx.append(elt(Type.HardBreak, start, start + 2))
     if (next == 32) {
       // Each run of spaces is scanned once; a later space in it ends
-      // where the run does.
+      // where the run does. A chunk never ends inside a run (see
+      // `mayEndChunk`), so the run lies in one chunk, whose reads cover it.
       if (!(cx.spaceRunFrom < start && start < cx.spaceRunTo)) {
         let end = start + 1
         while (cx.char(end) == 32) end++
@@ -3182,6 +3183,8 @@ class FragmentCursor {
     this.cursor = null
   }
 
+  // `pos` never decreases between calls, since the parse only moves
+  // forward, so the cursor never has to go back to an earlier fragment.
   moveTo(pos: number, lineStart: number, rangeI: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || !this.coversLineBreakBefore(lineStart, rangeI)) return false
