@@ -1,5 +1,5 @@
 import {InlineContext, BlockContext, MarkdownConfig,
-        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation} from "./markdown"
+        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd} from "./markdown"
 import {tags as t} from "@lezer/highlight"
 
 const StrikethroughDelim = {resolve: "Strikethrough", mark: "StrikethroughMark"}
@@ -98,6 +98,11 @@ class TableParser implements LeafBlockParser {
     return false
   }
 
+  // Once the second line showed this isn't a table, the parser does
+  // nothing, but its presence turns off the check for a table starting
+  // inside the paragraph.
+  settledKey() { return this.rows === false ? "t" : null }
+
   finish(cx: BlockContext, leaf: LeafBlock) {
     if (!this.rows) return false
     cx.addLeafElement(leaf, cx.elt("Table", leaf.start, leaf.start + leaf.content.length, this.rows as readonly Element[]))
@@ -125,11 +130,11 @@ export const Table: MarkdownConfig = {
   parseBlock: [{
     name: "Table",
     leaf(_, leaf) { return hasPipe(leaf.content, 0) ? new TableParser : null },
-    endLeaf(cx, line, leaf) {
+    endLeaf: lineLocalEnd((cx: BlockContext, line: Line, leaf: LeafBlock) => {
       if (leaf.parsers.some(p => p instanceof TableParser) || !hasPipe(line.text, line.basePos)) return false
       let next = cx.peekLine()
       return delimiterLine.test(next) && parseRow(cx, line.text, line.basePos) == parseRow(cx, next, line.basePos)
-    },
+    }),
     before: "SetextHeading"
   }]
 }
@@ -167,6 +172,7 @@ export const TaskList: MarkdownConfig = {
 const autolinkRE = /(www\.)|(https?:\/\/)|([\w.+-]{1,100}@)|(mailto:|xmpp:)/gy
 const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?/y
 const urlPathStop = /[\s<]/g
+const spaceRE = /\s/g
 const entityRE = /^&(?:#\d+|#x[a-f\d]+|\w+);$/
 const emailRE = /[\w.+-]+@[\w-]+(\.[\w.-]+)+/gy
 const xmppResourceRE = /\/[a-zA-Z\d@.]+/gy
@@ -187,9 +193,10 @@ function urlRawEnd(cx: InlineContext, from: number) {
   // A domain starting after a dot inside a rejected domain ends where
   // that one does, with the same last two words, so it is rejected too.
   let rejected = rejectedDomains.get(cx)
-  if (rejected && from > rejected.from && from < rejected.to && cx.text[from - 1] == ".") return -1
+  let text = cx.rawText
+  if (rejected && from > rejected.from && from < rejected.to && text[from - 1] == ".") return -1
   urlRE.lastIndex = from
-  let m = urlRE.exec(cx.text)
+  let m = urlRE.exec(text)
   if (!m) return -1
   // The domain's last two words may not hold an underscore.
   let domain = m[2] ? m[0].slice(0, m[0].length - m[2].length) : m[0]
@@ -198,7 +205,7 @@ function urlRawEnd(cx: InlineContext, from: number) {
     return -1
   }
   let end = from + m[0].length
-  return cx.text[end] == "/" ? cx.firstMatchFrom(urlPathStop, end) : end
+  return text[end] == "/" ? cx.firstMatchFrom(urlPathStop, end) : end
 }
 
 // The end of a URL from `from` to `end` once its trailing punctuation,
@@ -239,7 +246,7 @@ function entityStart(text: string, from: number, end: number) {
 // stops at one inside its raw end, the tail needn't be stripped.
 function urlInLinkEnd(cx: InlineContext, start: number, from: number, raw: number) {
   let end = bracketedPrefixEnd(cx, start, raw)
-  return end < raw ? end : bracketedPrefixEnd(cx, start, stripURLTail(cx.text, from, raw))
+  return end < raw ? end : bracketedPrefixEnd(cx, start, stripURLTail(cx.rawText, from, raw))
 }
 
 // The end of the longest prefix of `from`..`to` whose brackets come in
@@ -247,7 +254,7 @@ function urlInLinkEnd(cx: InlineContext, start: number, from: number, raw: numbe
 function bracketedPrefixEnd(cx: InlineContext, from: number, to: number) {
   let pos = from
   while (pos < to) {
-    let ch = cx.text.charCodeAt(pos)
+    let ch = cx.rawText.charCodeAt(pos)
     if (ch == 93 /* ']' */) break
     if (ch == 91 /* '[' */) {
       let close = cx.closerAfter("]", pos + 1)
@@ -268,6 +275,21 @@ function autolinkEmailEnd(text: string, from: number) {
   return last == "_" || last == "-" ? -1 : from + m[0].length - (last == "." ? 1 : 0)
 }
 
+// The end of what a failed `autolinkRE` match at `pos` read: a fixed
+// prefix of up to eight characters, or a run of up to 100 address
+// characters and the character after it.
+function autolinkFailRead(text: string, pos: number) {
+  let end = pos, max = Math.min(text.length, pos + 100)
+  while (end < max && isAddressChar(text.charCodeAt(end))) end++
+  return Math.max(end + 1, pos + 8)
+}
+
+// Whether `ch` matches `[\w.+-]`.
+function isAddressChar(ch: number) {
+  return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 ||
+    ch == 95 || ch == 46 || ch == 43 || ch == 45
+}
+
 /// Extension that implements autolinking for
 /// `www.`/`http://`/`https://`/`mailto:`/`xmpp:` URLs and email
 /// addresses.
@@ -275,27 +297,35 @@ export const Autolink: MarkdownConfig = {
   parseInline: [{
     name: "Autolink",
     parse(cx, next, absPos) {
-      let pos = absPos - cx.offset
-      if (pos && /\w/.test(cx.text[pos - 1])) return -1
+      let pos = absPos - cx.rawOffset, text = cx.rawText
+      cx.markRead(absPos - 1, absPos)
+      if (pos && /\w/.test(text[pos - 1])) return -1
       autolinkRE.lastIndex = pos
-      let m = autolinkRE.exec(cx.text), end = -1
-      if (!m) return -1
+      let m = autolinkRE.exec(text), end = -1
+      if (!m) {
+        cx.markRead(absPos, autolinkFailRead(text, pos) + cx.rawOffset)
+        return -1
+      }
+      // No pattern here matches whitespace, so apart from the closing
+      // bracket search, which records its own reads, a match reads from
+      // `pos` to the first whitespace after it.
+      cx.firstMatchFrom(spaceRE, pos)
       if (m[1] || m[2]) { // www., http://
         let from = pos + m[0].length, raw = urlRawEnd(cx, from)
-        if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(cx.text, from, raw)
+        if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(text, from, raw)
       } else if (m[3]) { // email address
-        end = autolinkEmailEnd(cx.text, pos)
+        end = autolinkEmailEnd(text, pos)
       } else { // mailto:/xmpp:
-        end = autolinkEmailEnd(cx.text, pos + m[0].length)
+        end = autolinkEmailEnd(text, pos + m[0].length)
         if (end > -1 && m[0] == "xmpp:") {
           xmppResourceRE.lastIndex = end
-          m = xmppResourceRE.exec(cx.text)
+          m = xmppResourceRE.exec(text)
           if (m) end = m.index + m[0].length
         }
       }
       if (end < 0) return -1
-      cx.addElement(cx.elt("URL", absPos, end + cx.offset))
-      return end + cx.offset
+      cx.addElement(cx.elt("URL", absPos, end + cx.rawOffset))
+      return end + cx.rawOffset
     }
   }]
 }
@@ -309,8 +339,9 @@ function parseSubSuper(ch: number, node: string, mark: string) {
   return (cx: InlineContext, next: number, pos: number) => {
     if (next != ch || cx.char(pos + 1) == ch) return -1
     let elts = [cx.elt(mark, pos, pos + 1)]
-    for (let i = pos + 1; i < cx.end; i++) {
+    for (let i = pos + 1;; i++) {
       let next = cx.char(i)
+      if (next < 0) break
       if (next == ch)
         return cx.addElement(cx.elt(node, pos, i + 1, elts.concat(cx.elt(mark, i, i + 1))))
       if (next == 92 /* '\\' */)
@@ -356,9 +387,14 @@ export const Emoji: MarkdownConfig = {
   parseInline: [{
     name: "Emoji",
     parse(cx, next, pos) {
-      let match: RegExpMatchArray | null
-      if (next != 58 /* ':' */ || !(match = /^[a-zA-Z_0-9]+:/.exec(cx.slice(pos + 1, cx.end)))) return -1
-      return cx.addElement(cx.elt("Emoji", pos, pos + 1 + match[0].length))
+      if (next != 58 /* ':' */) return -1
+      // The name runs over word characters, and the character after
+      // them decides whether it is closed.
+      let text = cx.rawText, from = pos + 1 - cx.rawOffset, end = from
+      while (end < text.length && /\w/.test(text[end])) end++
+      cx.markRead(pos, end + cx.rawOffset + 1)
+      if (end == from || text.charCodeAt(end) != 58 /* ':' */) return -1
+      return cx.addElement(cx.elt("Emoji", pos, end + cx.rawOffset + 1))
     }
   }]
 }

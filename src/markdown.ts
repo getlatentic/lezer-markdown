@@ -2,6 +2,7 @@ import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, Node
         Input, Parser, PartialParse, SyntaxNode, ParseWrapper, IterMode} from "@lezer/common"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
 import {RangeMap} from "./ranges"
+import {tokenChunks, TokenChunk, settledLines, looksUpMatchedProp, parsedBy, OldParagraph, ReusableChunks, UsableChunk} from "./paragraphreuse"
 
 class CompositeBlock {
   static create(type: number, value: number, from: number, parentHash: number, end: number) {
@@ -79,6 +80,7 @@ function groupRuns(children: readonly Tree[], positions: readonly number[], make
 }
 
 export enum Type {
+  None = 0,
   Document = 1,
 
   CodeBlock,
@@ -137,6 +139,12 @@ export class LeafBlock {
   marks: Element[] = []
   /// The block parsers active for this block.
   parsers: LeafBlockParser[] = []
+  /// @internal
+  /// The key of the leaf parsers' state once it stops changing.
+  settled: string | null = null
+  /// @internal
+  /// The old version of the block, once looked up.
+  old: OldParagraph | null | undefined = undefined
 
   /// @internal
   constructor(
@@ -643,6 +651,8 @@ class LinkReferenceParser implements LeafBlockParser {
     return false
   }
 
+  settledKey() { return this.stage == RefStage.Failed ? "" : null }
+
   finish(cx: BlockContext, leaf: LeafBlock) {
     if ((this.stage == RefStage.Link || this.stage == RefStage.Title) && skipSpace(leaf.content, this.pos) == leaf.content.length)
       return this.complete(cx, leaf, leaf.content.length)
@@ -721,6 +731,8 @@ class SetextHeadingParser implements LeafBlockParser {
   finish() {
     return false
   }
+
+  settledKey() { return "s" }
 }
 
 const DefaultLeafBlocks: {[name: string]: (cx: BlockContext, leaf: LeafBlock) => LeafBlockParser | null} = {
@@ -737,6 +749,31 @@ const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
   (p, line) => isHorizontalRule(line, p, true) >= 0,
   (p, line) => isHTMLBlock(line, p, true) >= 0
 ]
+
+// End-of-leaf checks that read only the line, the line after it, the
+// block stack, and leaf parsers' settled state. Lines a parse kept can
+// skip them when every check is one of these.
+const lineLocalEnds = new WeakSet<Function>(DefaultEndLeaf)
+
+/// @internal
+/// Mark an end-of-leaf check as reading only what `lineLocalEnds`
+/// allows.
+export function lineLocalEnd<F extends Function>(f: F): F {
+  lineLocalEnds.add(f)
+  return f
+}
+
+// The key naming a leaf's parsers when none of them will change state
+// again, or null.
+function settledKey(leaf: LeafBlock) {
+  let key = ""
+  for (let parser of leaf.parsers) {
+    let part = parser.settledKey ? parser.settledKey() : null
+    if (part == null) return null
+    key += part
+  }
+  return key
+}
 
 const scanLineResult = {text: "", end: 0}
 
@@ -834,17 +871,59 @@ export class BlockContext implements PartialParse {
       let parser = parse!(this, leaf)
       if (parser) leaf.parsers.push(parser!)
     }
+    if (this.leafLines(leaf)) this.finishLeaf(leaf)
+    return null
+  }
+
+  // Add the leaf's further lines. Returns false when a leaf parser
+  // finished the block.
+  private leafLines(leaf: LeafBlock) {
+    let {line} = this, skip = this.parser.linesLocal && this.stack.length == 1 && this.ranges.length == 1
     lines: while (this.nextLine()) {
       if (line.pos == line.text.length) break
+      if (skip && this.takeKeptLines(leaf)) continue
       if (line.indent < line.baseIndent + 4) {
         for (let stop of this.parser.endLeafBlock) if (stop(this, line, leaf)) break lines
       }
-      for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) return null
+      for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) return false
       leaf.content += "\n" + line.scrub()
       for (let m of line.markers) leaf.marks.push(m)
     }
-    this.finishLeaf(leaf)
-    return null
+    return true
+  }
+
+  // In a top-level paragraph, take the current line and the ones after
+  // it in one step when the old version of the paragraph held them, a
+  // fragment kept each of them and the line after it, and the leaf
+  // parsers are in the state the old parse had settled in. Each of
+  // those lines then continues the paragraph, as it did before. The
+  // last line taken becomes the current line.
+  private takeKeptLines(leaf: LeafBlock) {
+    if (leaf.settled == null && (leaf.settled = settledKey(leaf)) == null) return false
+    if (!this.fragments) return false
+    let {fragments} = this.fragments, start = this.lineStart, end = start + this.line.text.length
+    // Look the old paragraph up once, at the first line whose line break
+    // before it was kept. It is found through the first kept text of
+    // this one, so lines taken later lie past its first line.
+    if (leaf.old === undefined) {
+      if (!fragments.some(f => f.from < start && start <= f.to)) return false
+      leaf.old = OldParagraph.find(fragments, leaf.start, start + 1, this.parser, Type.Paragraph, Type.Document)
+    }
+    let old = leaf.old
+    if (!old || old.settled != leaf.settled) return false
+    let frag = old.keeping(start - 1, start)
+    if (!frag) return false
+    // The last line taken must be followed by a kept line and its line
+    // break, and lie in the old paragraph and the parse range.
+    let bound = Math.min(frag.to, old.to - frag.offset + 1, this.to)
+    if (bound <= start) return false
+    let text = this.input.read(start, bound)
+    let next = text.lastIndexOf("\n"), last = next < 0 ? -1 : text.lastIndexOf("\n", next - 1)
+    if (last < end - start) return false
+    leaf.content += "\n" + text.slice(0, last)
+    this.lineStart = this.absoluteLineStart = start + text.lastIndexOf("\n", last - 1) + 1
+    this.readLine()
+    return true
   }
 
   stopAt(pos: number) {
@@ -1041,6 +1120,24 @@ export class BlockContext implements PartialParse {
   /// @internal
   finishLeaf(leaf: LeafBlock) {
     for (let parser of leaf.parsers) if (parser.finish(this, leaf)) return
+    // A long paragraph at the top level is parsed in chunks, which a
+    // later parse can take as they are. Its text then maps one to one
+    // onto the document, with no container marks inside.
+    if (leaf.content.length >= ChunkedFrom && !leaf.marks.length && this.ranges.length == 1 &&
+        this.block.type == Type.Document) {
+      let end = leaf.start + leaf.content.length
+      let old = leaf.old !== undefined ? leaf.old : this.fragments &&
+        OldParagraph.find(this.fragments.fragments, leaf.start, end, this.parser, Type.Paragraph, Type.Document)
+      let {trees, looksUpMatched} = this.parser.parseInlineChunks(leaf.content, leaf.start, old ? old.chunks(leaf.start, end) : null)
+      let tree = new Buffer(this.parser.nodeSet).writeElements(trees, -leaf.start).finish(Type.Paragraph, leaf.content.length)
+      let props: [NodeProp<any>, any][] = [[parsedBy, this.parser]]
+      if (leaf.settled != null) props.push([settledLines, leaf.settled])
+      if (looksUpMatched) props.push([looksUpMatchedProp, true])
+      // With the block's context hash, `addChild` keeps the tree as it is.
+      tree = new Tree(tree.type, tree.children, tree.positions, tree.length, [...this.block.hashProp, ...props])
+      this.addNode(tree, leaf.start)
+      return
+    }
     let inline = injectMarks(this.parser.parseInline(leaf.content, leaf.start), leaf.marks)
     this.addNode(this.buffer
       .writeElements(inline, -leaf.start)
@@ -1236,6 +1333,11 @@ export interface LeafBlockParser {
   /// [finish](#BlockContext.addLeafElement) the block and return
   /// true.
   finish(cx: BlockContext, leaf: LeafBlock): boolean
+  /// @internal
+  /// A key naming this parser's state when it will no longer change and
+  /// its effect on a line depends only on that line and the line after
+  /// it, or null.
+  settledKey?(): string | null
 }
 
 /// Objects of this type are used to
@@ -1307,7 +1409,12 @@ export class MarkdownParser extends Parser {
   ) {
     super()
     for (let t of nodeSet.types) this.nodeTypes[t.name] = t.id
+    this.linesLocal = endLeafBlock.every(f => lineLocalEnds.has(f))
   }
+
+  /// @internal
+  /// Whether every end-of-leaf check is line-local.
+  readonly linesLocal: boolean
 
   createParse(input: Input, fragments: readonly TreeFragment[], ranges: readonly {from: number, to: number}[]): PartialParse {
     ranges = unionOfRanges(ranges)
@@ -1413,16 +1520,158 @@ export class MarkdownParser extends Parser {
   /// the inline content.
   parseInline(text: string, offset: number) {
     let cx = new InlineContext(this, text, offset)
-    outer: for (let pos = offset; pos < cx.end;) {
-      let next = cx.char(pos)
-      for (let token of this.inlineParsers) if (token) {
-        let result = token(cx, next, pos)
-        if (result >= 0) { pos = result; continue outer }
-      }
-      pos++
-    }
+    for (let pos = offset; pos < cx.textEnd;) pos = this.inlineStep(cx, pos)
     return cx.resolveMarkers(0)
   }
+
+  // Run the inline parsers at `pos`, returning where the next step
+  // starts.
+  private inlineStep(cx: InlineContext, pos: number) {
+    let next = cx.char(pos)
+    for (let token of this.inlineParsers) if (token) {
+      let result = token(cx, next, pos)
+      if (result >= 0) return result
+    }
+    return pos + 1
+  }
+
+  /// @internal
+  /// Parse a long paragraph's inline content in chunks (see
+  /// `paragraphreuse.ts`), taking the token chunks of its old version
+  /// that still hold. Tokenizing runs left to right over one list of
+  /// parts, as `parseInline` does, so a closing bracket or an extension
+  /// can reach the parts of an earlier chunk. That joins the chunks from
+  /// the one holding the part on, without parsing them again. A chunk
+  /// ends at a word boundary where an old chunk that holds starts, or
+  /// once it is long enough (see `InlineContext.longEnough`), and
+  /// becomes one tree element when
+  /// nothing later can reach its parts (see `InlineContext.endChunk`).
+  /// Emphasis is then matched once over all the parts, and a run of
+  /// chunks that no match crosses gets its own tree, or takes the old one
+  /// built from the same chunks. Returns those trees, and whether an
+  /// inline parser looked up an opener matched at the end.
+  parseInlineChunks(text: string, offset: number, old: ReusableChunks | null) {
+    // Such a lookup needs the tokens of every chunk below it, so the
+    // parse starts over keeping them when it finds a chunk that didn't.
+    let collapse = !(old && old.looksUpMatched)
+    for (;;) {
+      let cx = new InlineContext(this, text, offset)
+      cx.collapse = collapse
+      let chunks = this.tokenizeChunks(cx, old)
+      if (chunks) return {trees: groupChunks(chunks, cx.resolveMarkers(0), this.nodeSet), looksUpMatched: cx.looksUpMatched}
+      collapse = false
+      if (old) old.rewind()
+    }
+  }
+
+  // The chunks of the paragraph `cx` parses, or null when an inline
+  // parser looked up an opener matched at the end after a chunk became
+  // one tree element.
+  private tokenizeChunks(cx: InlineContext, old: ReusableChunks | null) {
+    let chunks: ParsedChunk[] = [], pos = cx.rawOffset, end = cx.textEnd
+    cx.startChunk(pos)
+    for (;;) {
+      let usable = pos == cx.chunkStart && old ? old.at(pos) : null
+      let taken = usable && cx.take(usable)
+      if (taken) {
+        chunks.push(taken)
+        cx.startChunk(pos = taken.to)
+        continue
+      }
+      if (pos >= end) break
+      pos = this.inlineStep(cx, pos)
+      if (cx.looksUpMatched && cx.collapse) {
+        if (cx.holdsCollapsed) return null
+        cx.collapse = false
+      }
+      cx.joinReached(chunks)
+      if (pos >= end) break
+      // `old.at` only moves forward, and `pos` only grows until a
+      // restart rewinds it. A chunk long enough to end runs on to an
+      // old chunk that starts just after, so the text before that
+      // doesn't become a chunk of its own. The length test comes before
+      // the boundary test, which reads text.
+      let atOld = !!old && !!old.at(pos)
+      if ((atOld || cx.longEnough(pos) && !(old && old.startsBefore(pos, pos + MinChunk))) && cx.mayEndChunk(pos)) {
+        chunks.push(cx.endChunk(pos))
+        cx.startChunk(pos)
+      }
+    }
+    // The last chunk ends with the paragraph, whatever is open. Taken
+    // later as a chunk the paragraph goes on after, it would hide an
+    // open opener from the closers after it.
+    if (cx.scopeOpenerOpen()) cx.markRead(end, end + 1)
+    if (pos > cx.chunkStart) chunks.push(cx.endChunk(pos))
+    return chunks
+  }
+}
+
+// A chunk of a long paragraph as this parse tokenized or took it, with
+// the state the reuse of its tokens depends on (see `TokenChunk`).
+interface ParsedChunk {
+  readonly from: number
+  readonly to: number
+  // The index in the parse's parts of its first token.
+  readonly part: number
+  // The span of text its parse read, as `InlineContext` records it.
+  readonly readFrom: number
+  readonly readTo: number
+  readonly needsNoOpener: readonly DelimiterType[]
+  readonly unmatchedClosers: readonly DelimiterType[]
+  readonly needsNoLinkStart: boolean
+  // The lowest index of a link start its parse only checked was open,
+  // or `NoPart`.
+  readonly linkStartSeen: number
+  readonly invalidatesLinkStarts: boolean
+  readonly tokens: readonly Part[]
+  readonly base: number
+  readonly collapsed: boolean
+  readonly keptForLookups: boolean
+  // The types of the openers matched at the end it leaves open.
+  readonly openTypes: readonly DelimiterType[]
+  // The old chunk it was taken from, if any.
+  readonly old: UsableChunk | null
+}
+
+// The trees for a paragraph's chunks, given the paragraph's elements
+// after matching emphasis. Chunks end up in one tree when an element
+// crosses from one to the next. A tree built from exactly the old
+// chunks of an old tree, all taken as they were, is that tree: matching
+// stayed inside those chunks both times, over the same tokens.
+function groupChunks(chunks: readonly ParsedChunk[], elements: readonly Element[], nodeSet: NodeSet) {
+  let trees: TreeElement[] = []
+  for (let first = 0, e = 0, eFirst = 0, i = 1; i <= chunks.length; i++) {
+    if (i < chunks.length) {
+      let cut = chunks[i].from
+      while (e < elements.length && elements[e].to <= cut) e++
+      if (e < elements.length && elements[e].from < cut) continue
+    } else {
+      e = elements.length
+    }
+    trees.push(chunkTree(chunks.slice(first, i), elements.slice(eFirst, e), nodeSet))
+    first = i
+    eFirst = e
+  }
+  return trees
+}
+
+function chunkTree(chunks: readonly ParsedChunk[], elements: readonly Element[], nodeSet: NodeSet) {
+  let from = chunks[0].from, to = chunks[chunks.length - 1].to, old = chunks[0].old
+  if (old && old.index == 0 && old.group.chunks.length == chunks.length &&
+      chunks.every((chunk, i) => chunk.old && chunk.old.group == old!.group && chunk.old.index == i))
+    return new TreeElement(old.group.tree, from)
+  let stored = chunks.map((chunk): TokenChunk => ({
+    from: chunk.from - from, length: chunk.to - chunk.from,
+    back: chunk.from - chunk.readFrom, ahead: chunk.readTo - chunk.from,
+    needsNoOpener: chunk.needsNoOpener, unmatchedClosers: chunk.unmatchedClosers,
+    needsNoLinkStart: chunk.needsNoLinkStart, needsLinkStart: chunk.linkStartSeen < chunk.part,
+    invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens: chunk.tokens, base: chunk.base,
+    collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups
+  }))
+  let only = elements.length == 1 ? elements[0] : null
+  let built = only instanceof TreeElement && only.type == Type.None && only.from == from && only.to == to ? only.tree
+    : new Buffer(nodeSet).writeElements(elements, -from).finish(Type.None, to - from)
+  return new TreeElement(new Tree(built.type, built.children, built.positions, built.length, [[tokenChunks, stored]]), from)
 }
 
 function nonEmpty<T>(a: undefined | readonly T[]): a is readonly T[] {
@@ -1520,6 +1769,26 @@ export class Element {
   toTree(nodeSet: NodeSet): Tree {
     return new Buffer(nodeSet).writeElements(this.children, -this.from).finish(this.type, this.to - this.from)
   }
+
+  /// @internal
+  shifted(by: number): Element { return new ShiftedElement(this, by) }
+}
+
+// An element moved by `by` characters, for the tokens a long paragraph
+// takes from an earlier parse. Writing it writes the element it moves
+// at the new place, so moving costs the same at any size. Its own
+// `children`, which are internal, stay empty: writing reads the moved
+// element's.
+class ShiftedElement extends Element {
+  constructor(readonly inner: Element, readonly by: number) {
+    super(inner.type, inner.from + by, inner.to + by)
+  }
+
+  writeTo(buf: Buffer, offset: number) { this.inner.writeTo(buf, offset + this.by) }
+
+  toTree(nodeSet: NodeSet): Tree { return this.inner.toTree(nodeSet) }
+
+  shifted(by: number): Element { return new ShiftedElement(this.inner, this.by + by) }
 }
 
 // A node built beforehand, which writing adds as it is.
@@ -1534,6 +1803,67 @@ class TreeElement extends Element {
   }
 
   toTree(): Tree { return this.tree }
+
+  shifted(by: number): Element { return new TreeElement(this.tree, this.from + by) }
+}
+
+// The types matched at the end of the openers in `tokens`, including
+// those chunks among them that became one tree element hide.
+function hiddenOpeners(tokens: readonly Part[]) {
+  let types: DelimiterType[] = []
+  let add = (type: DelimiterType) => { if (!types.includes(type)) types.push(type) }
+  for (let token of tokens) {
+    if (token instanceof ChunkElement) token.hides.forEach(add)
+    else if (token instanceof InlineDelimiter && token.type.resolve && (token.side & Mark.Open)) add(token.type)
+  }
+  return types
+}
+
+// A chunk of a long paragraph whose parts became one tree element,
+// with no node of its own (see `InlineContext.endChunk`). Content
+// taken across it needs its elements back. Those that hold a prebuilt
+// tree are kept, at their place when the chunk started at `base`,
+// since the chunk's tree holds only that tree's nodes. The others are
+// read back from the tree.
+class ChunkElement extends TreeElement {
+  constructor(tree: Tree, from: number, private readonly built: readonly Element[] | null, private readonly base: number,
+              // The types matched at the end of the openers it held
+              // before matching, which a lookup in a parse in one piece
+              // would see.
+              readonly hides: readonly DelimiterType[]) {
+    super(tree, from)
+  }
+
+  shifted(by: number): Element { return new ChunkElement(this.tree, this.from + by, this.built, this.base, this.hides) }
+
+  elements(): readonly Element[] {
+    let by = this.from - this.base
+    if (this.built) return by ? this.built.map(e => e.shifted(by)) : this.built
+    let out: Element[] = [], cursor = this.tree.cursor(IterMode.IncludeAnonymous)
+    if (cursor.firstChild()) {
+      do out.push(elementAt(cursor, this.from))
+      while (cursor.nextSibling())
+    }
+    return out
+  }
+}
+
+function elementAt(cursor: TreeCursor, offset: number): Element {
+  let type = cursor.type.id, from = cursor.from + offset, to = cursor.to + offset, children: Element[] = []
+  if (cursor.firstChild()) {
+    do children.push(elementAt(cursor, offset))
+    while (cursor.nextSibling())
+    cursor.parent()
+  }
+  return new Element(type, from, to, children)
+}
+
+// Whether any of the elements, or their children, is a prebuilt tree.
+function holdsTree(elements: readonly Element[]): boolean {
+  for (let e of elements) {
+    if (e instanceof TreeElement || holdsTree(e instanceof ShiftedElement ? [e.inner] : e.children)) return true
+  }
+  return false
 }
 
 function elt(type: Type, from: number, to: number, children?: readonly Element[]) {
@@ -1567,13 +1897,23 @@ const EmphasisUnderscore: DelimiterType = {resolve: "Emphasis", mark: "EmphasisM
 const EmphasisAsterisk: DelimiterType = {resolve: "Emphasis", mark: "EmphasisMark"}
 const LinkStart: DelimiterType = {}, ImageStart: DelimiterType = {}
 
+function isLinkStart(type: DelimiterType) { return type == LinkStart || type == ImageStart }
+
+
+// Delimiters don't change once made, so the token chunks of a long
+// paragraph can share them with later parses.
 class InlineDelimiter {
   constructor(readonly type: DelimiterType,
               readonly from: number,
               readonly to: number,
-              public side: Mark,
+              readonly side: Mark,
               readonly size = to - from) {}
+
+  shifted(by: number) { return new InlineDelimiter(this.type, this.from + by, this.to + by, this.side, this.size) }
 }
+
+// An inline part: an element, a delimiter, or an empty slot.
+type Part = Element | InlineDelimiter | null
 
 const Escapable = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 
@@ -1585,19 +1925,63 @@ const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]
 
 const AutolinkStop = /[\s>]/g
 
-// For each run of backticks in `text`, by start: the start of the next
-// run of the same length, or -1.
-function indexBacktickRuns(text: string) {
-  let next = new Map<number, number>(), lastOfSize = new Map<number, number>()
-  for (let pos = text.indexOf("`"); pos >= 0; pos = text.indexOf("`", pos)) {
-    let start = pos
+// The runs of backticks in `text` from a run start on, indexed as far
+// as the questions asked so far need: each run's start mapped to the
+// start of the next run of the same length, or -1 while none is known.
+class BacktickRuns {
+  private next = new Map<number, number>()
+  private lastOfSize = new Map<number, number>()
+
+  // Where indexing started, and where it continues: the end of the
+  // last run indexed, or the first run's start.
+  private first: number
+  private scanned: number
+
+  constructor(readonly text: string, start: number) { this.first = this.scanned = start }
+
+  // Index the next run, returning false at the end of the text.
+  private indexRun() {
+    let {text} = this, start = text.indexOf("`", this.scanned)
+    if (start < 0) { this.scanned = text.length; return false }
+    let pos = start
     while (text.charCodeAt(pos) == 96 /* '`' */) pos++
-    let prev = lastOfSize.get(pos - start)
-    if (prev != null) next.set(prev, start)
-    next.set(start, -1)
-    lastOfSize.set(pos - start, start)
+    let prev = this.lastOfSize.get(pos - start)
+    if (prev != null) this.next.set(prev, start)
+    this.next.set(start, -1)
+    this.lastOfSize.set(pos - start, start)
+    this.scanned = pos
+    return true
   }
-  return next
+
+  // The start of the next run as long as the run at `start`, or -1.
+  closeOf(start: number) {
+    // The parser asks from left to right; anything else starts over.
+    if (start < this.first) {
+      this.next.clear()
+      this.lastOfSize.clear()
+      this.first = this.scanned = start
+    }
+    while (this.scanned <= start && this.indexRun()) {}
+    while (this.next.get(start) == -1 && this.indexRun()) {}
+    let close = this.next.get(start)
+    return close == null ? -1 : close
+  }
+}
+
+// The end of what a failed `HTMLTagBody` match at `at` read. Outside
+// quoted values it consumes no `<`, `>` or backtick, so it stops at the
+// first one, and a quote may start a value that runs to the next quote
+// of its kind. Past the end of the text when a quote runs to the end.
+function htmlTagFailRead(text: string, at: number) {
+  for (let pos = at; pos < text.length; pos++) {
+    let ch = text.charCodeAt(pos)
+    if (ch == 60 /* '<' */ || ch == 62 /* '>' */ || ch == 96 /* '`' */) return pos + 1
+    if (ch == 34 /* '"' */ || ch == 39 /* "'" */) {
+      pos = text.indexOf(text[pos], pos + 1)
+      if (pos < 0) break
+    }
+  }
+  return text.length + 1
 }
 
 // The text a sticky regexp matches at `pos`, or null.
@@ -1609,7 +1993,8 @@ function matchAt(re: RegExp, text: string, pos: number) {
 
 const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: number) => number} = {
   Escape(cx, next, start) {
-    if (next != 92 /* '\\' */ || start == cx.end - 1) return -1
+    if (next != 92 /* '\\' */) return -1
+    if (start == cx.textEnd - 1) { cx.markRead(start, cx.textEnd + 1); return -1 }
     let escaped = cx.char(start + 1)
     for (let i = 0; i < Escapable.length; i++) if (Escapable.charCodeAt(i) == escaped)
       return cx.append(elt(Type.Escape, start, start + 2))
@@ -1625,10 +2010,10 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
   InlineCode(cx, next, start) {
     if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96) return -1
     let pos = start + 1
-    while (pos < cx.end && cx.char(pos) == 96) pos++
-    let size = pos - start, close = cx.closingBacktickRun(start - cx.offset)
+    while (cx.char(pos) == 96) pos++
+    let size = pos - start, close = cx.closingBacktickRun(start - cx.rawOffset, size)
     if (close < 0) return -1
-    let end = close + size + cx.offset
+    let end = close + size + cx.rawOffset
     return cx.append(elt(Type.InlineCode, start, end, [
       elt(Type.CodeMark, start, start + size),
       elt(Type.CodeMark, end - size, end)
@@ -1636,8 +2021,12 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
   },
 
   HTMLTag(cx, next, start) { // or URL
-    if (next != 60 /* '<' */ || start == cx.end - 1) return -1
-    let at = start + 1 - cx.offset, {text} = cx
+    if (next != 60 /* '<' */) return -1
+    if (start == cx.textEnd - 1) { cx.markRead(start, cx.textEnd + 1); return -1 }
+    // The checks below look at most at the eight characters after `at`,
+    // besides the searches, which record their own reads.
+    let at = start + 1 - cx.rawOffset, text = cx.rawText
+    cx.markRead(start, start + 10)
     // Both branches of AutolinkURL end at the first whitespace or `>`
     // after `at`, so they can only match when that character is `>`.
     let url = text.charCodeAt(cx.firstMatchFrom(AutolinkStop, at)) == 62 /* '>' */ ? matchAt(AutolinkURL, text, at) : null
@@ -1651,11 +2040,11 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     }
     if (text.startsWith("!--", at)) {
       let close = text.startsWith(">", at + 3) ? at + 4 : text.startsWith("->", at + 3) ? at + 5 : cx.closerAfter("-->", at + 3)
-      return close < 0 ? -1 : cx.append(elt(Type.Comment, start, close + cx.offset))
+      return close < 0 ? -1 : cx.append(elt(Type.Comment, start, close + cx.rawOffset))
     }
     if (text.startsWith("?", at)) {
       let close = cx.closerAfter("?>", at + 1)
-      return close < 0 ? -1 : cx.append(elt(Type.ProcessingInstruction, start, close + cx.offset))
+      return close < 0 ? -1 : cx.append(elt(Type.ProcessingInstruction, start, close + cx.rawOffset))
     }
     let close = -1
     if (text.startsWith("![CDATA[", at)) close = cx.closerAfter("]]>", at + 8)
@@ -1663,8 +2052,9 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     else {
       let tag = matchAt(HTMLTagBody, text, at)
       if (tag) close = at + tag.length
+      cx.markRead(start, (tag ? close : htmlTagFailRead(text, at)) + cx.rawOffset)
     }
-    return close < 0 ? -1 : cx.append(elt(Type.HTMLTag, start, close + cx.offset))
+    return close < 0 ? -1 : cx.append(elt(Type.HTMLTag, start, close + cx.rawOffset))
   },
 
   Emphasis(cx, next, start) {
@@ -1716,6 +2106,7 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     let i = cx.lastLinkStart()
     if (i < 0) return -1
     let part = cx.parts[i] as InlineDelimiter
+    cx.useOpener(i)
     // If this one has been set invalid (because it would produce
     // a nested link) or there's no valid link here ignore both.
     if (!part.side || cx.skipSpace(part.to) == start && !/[(\[]/.test(cx.slice(start + 1, start + 2))) {
@@ -1733,17 +2124,17 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
 }
 
 function finishLink(cx: InlineContext, content: Element[], type: Type, start: number, startPos: number) {
-  let {text} = cx, next = cx.char(startPos), endPos = startPos
+  let text = cx.rawText, next = cx.char(startPos), endPos = startPos
   content.unshift(elt(Type.LinkMark, start, start + (type == Type.Image ? 2 : 1)))
   content.push(elt(Type.LinkMark, startPos - 1, startPos))
   if (next == 40 /* '(' */) {
     let pos = cx.skipSpace(startPos + 1)
-    let dest = parseURL(text, pos - cx.offset, cx.offset, cx), title
+    let dest = parseURL(text, pos - cx.rawOffset, cx.rawOffset, cx), title
     if (dest) {
       pos = cx.skipSpace(dest.to)
       // The destination and title must be separated by whitespace
       if (pos != dest.to) {
-        title = parseLinkTitle(text, pos - cx.offset, cx.offset, cx)
+        title = parseLinkTitle(text, pos - cx.rawOffset, cx.rawOffset, cx)
         if (title) pos = cx.skipSpace(title.to)
       }
     }
@@ -1755,7 +2146,7 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
       content.push(elt(Type.LinkMark, pos, endPos))
     }
   } else if (next == 91 /* '[' */) {
-    let label = parseLinkLabel(text, startPos - cx.offset, cx.offset, false)
+    let label = parseLinkLabel(text, startPos - cx.rawOffset, cx.rawOffset, false, cx)
     if (label) {
       content.push(label)
       endPos = label.to
@@ -1770,13 +2161,17 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
 
 function parseURL(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
+  if (cx) cx.markRead(start + offset, start + offset + 1)
   if (next == 60 /* '<' */) {
     for (let pos = start + 1, esc = false; pos < text.length; pos++) {
       let ch = text.charCodeAt(pos)
-      if (ch == 62 /* '>' */ && !esc) return elt(Type.URL, start + offset, pos + 1 + offset)
-      if (ch == 60 && !esc || ch == 10 /* '<\n' */) return false
+      if (ch == 62 /* '>' */ && !esc || ch == 60 && !esc || ch == 10 /* '<\n' */) {
+        if (cx) cx.markRead(start + offset, pos + 1 + offset)
+        return ch == 62 ? elt(Type.URL, start + offset, pos + 1 + offset) : false
+      }
       esc = !esc && ch == 92 /* '\\' */
     }
+    if (cx) cx.markRead(start + offset, text.length + offset + 1)
     return null
   } else {
     let pos = cx ? cx.urlEnd(start) : urlEnd(text, start)
@@ -1808,6 +2203,7 @@ function urlEnd(text: string, start: number) {
 
 function parseLinkTitle(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
+  if (cx) cx.markRead(start + offset, start + offset + 1)
   if (next != 39 && next != 34 && next != 40 /* '"\'(' */) return false
   let end = next == 40 ? 41 : next
   let close = cx ? cx.unescapedAfter(end, start + 1) : unescapedAfter(text, end, start + 1)
@@ -1826,25 +2222,32 @@ function unescapedAfter(text: string, ch: number, from: number) {
   return -1
 }
 
-function parseLinkLabel(text: string, start: number, offset: number, requireNonWS: boolean): null | false | Element {
-  for (let escaped = false, pos = start + 1, end = Math.min(text.length, pos + 1000); pos < end; pos++) {
+function parseLinkLabel(text: string, start: number, offset: number, requireNonWS: boolean,
+                        cx?: InlineContext): null | false | Element {
+  let end = Math.min(text.length, start + 1001)
+  for (let escaped = false, pos = start + 1; pos < end; pos++) {
     let ch = text.charCodeAt(pos)
     if (escaped) escaped = false
-    else if (ch == 93 /* ']' */) return requireNonWS ? false : elt(Type.LinkLabel, start + offset, pos + 1 + offset)
-    else {
+    else if (ch == 93 /* ']' */ || ch == 91 /* '[' */) {
+      if (cx) cx.markRead(start + offset, pos + 1 + offset)
+      return ch == 91 || requireNonWS ? false : elt(Type.LinkLabel, start + offset, pos + 1 + offset)
+    } else {
       if (requireNonWS && !space(ch)) requireNonWS = false
-      if (ch == 91 /* '[' */) return false
-      else if (ch == 92 /* '\\' */) escaped = true
+      if (ch == 92 /* '\\' */) escaped = true
     }
   }
+  // Running into the text's end depends on where it ends.
+  if (cx) cx.markRead(start + offset, end + offset + (end == text.length ? 1 : 0))
   return null
 }
 
 /// Inline parsing functions get access to this context, and use it to
-/// read the content and emit syntax nodes.
+/// read the content and emit syntax nodes. A long paragraph is parsed
+/// in chunks that a later parse reuses by the text each call read, so
+/// a parser should not keep what it read in one call for a later one.
 export class InlineContext {
   /// @internal
-  parts: (Element | InlineDelimiter | null)[] = []
+  parts: Part[] = []
   // Indices into `parts` of the link and image starts added so far,
   // innermost last. An entry is stale once its slot in `parts` no
   // longer holds the delimiter (nulled or cut off by `takeContent`).
@@ -1857,27 +2260,140 @@ export class InlineContext {
   spaceRunFrom = -1
   /// @internal
   spaceRunTo = -1
+  // Indices in `parts` of the openers added that neither are link starts
+  // nor are matched at the end, from the first that may still be open.
+  // A chunk of a long paragraph can't end while one is open.
+  private scopeOpeners: number[] = []
+  private firstScopeOpener = 0
+
+  // A long paragraph is tokenized in chunks (see `parseInlineChunks`).
+  // The chunk being tokenized starts at document position `chunkStart`
+  // and at index `chunkPart` in `parts`.
+  /// @internal
+  chunkStart = 0
+  /// @internal
+  chunkPart = 0
+  // The lowest index below `chunkPart` an operation used, or -1. The
+  // chunk holding that part and those after it then become one.
+  private reached = -1
+  // What the chunk depended on below it, besides parts it used: the
+  // types of opener a search found none of, that no link start was
+  // open, that one was (at this index or above), and whether it marked
+  // the link starts below invalid.
+  private needsNoOpener: DelimiterType[] = []
+  // The types of the closers that found no opener in the chunk when it,
+  // or a chunk joined to it, became one tree element. No chunk below may
+  // leave an opener of those types open.
+  private unmatchedClosers: DelimiterType[] = []
+  // For each type matched at the end, how many of the finished chunks
+  // leave an opener of it open.
+  private openBelow = new Map<DelimiterType, number>()
+  private needsNoLinkStart = false
+  private linkStartSeen = NoPart
+  private invalidatesLinkStarts = false
+  /// @internal
+  /// Whether a chunk whose parts nothing later can reach may become one
+  /// tree element (see `endChunk`).
+  collapse = true
+  /// @internal
+  /// Set once the parts hold a chunk that became one tree element.
+  /// Joining chunks keeps that element.
+  holdsCollapsed = false
+  // Whether the chunk being tokenized took in such a chunk by joining.
+  private joinedCollapsed = false
+  // The types of the openers added to the parts so far that a search
+  // looks for below its chunk. Openers taken away since stay in it.
+  private openerTypes = new Set<DelimiterType>()
+  // For each type matched at the end, how many openers the chunk holds
+  // that no later closer of the chunk closed, counting only delimiters
+  // that can either open or close, and their sum.
+  private chunkOpeners = new Map<DelimiterType, number>()
+  private openInChunk = 0
+  /// @internal
+  /// Set once an inline parser looked up an opener of a type matched at
+  /// the end that chunks becoming tree elements hide, or may hide: in
+  /// such a chunk, or below its own chunk while none do.
+  looksUpMatched = false
+
+  // The section's text. Parsers outside this package read it through
+  // `text`, `char` and `slice`, which record what they read.
+  private src: string
+  /// @internal
+  /// The end, without recording a read.
+  readonly textEnd: number
+
+  // The span of the text the parsers have read since `startChunk`, as
+  // document positions, `to` exclusive. A read before the text or at
+  // its end is recorded as `offset - 1` or `end`: the decision depended
+  // on where the text starts or ends.
+  private readFrom: number
+  private readTo: number
 
   /// @internal
   constructor(
     /// The parser that is being used.
     readonly parser: MarkdownParser,
-    /// The text of this inline section.
-    readonly text: string,
-    /// The starting offset of the section in the document.
-    readonly offset: number
-  ) {}
+    text: string,
+    /// @internal
+    /// The section's start, for parsers that only use it to turn
+    /// positions into indices in the text.
+    readonly rawOffset: number
+  ) {
+    this.src = text
+    this.textEnd = rawOffset + text.length
+    this.readFrom = this.readTo = rawOffset
+  }
+
+  /// The starting offset of the section in the document. A parser that
+  /// reads it is taken to depend on where the section starts.
+  get offset() {
+    this.markRead(this.rawOffset - 1, this.rawOffset)
+    return this.rawOffset
+  }
+
+  /// The text of this inline section. A parser that reads it directly
+  /// is taken to depend on all of it, so the parse of a long paragraph
+  /// can't reuse its earlier work around that parser's matches. Prefer
+  /// [`char`](#InlineContext.char) and [`slice`](#InlineContext.slice).
+  get text() {
+    this.markRead(this.rawOffset - 1, this.textEnd + 1)
+    return this.src
+  }
+
+  /// @internal
+  /// The text, without recording a read. A caller records what it
+  /// reads with `markRead`.
+  get rawText() { return this.src }
+
+  /// @internal
+  /// Record that a decision read the document positions `from` to `to`.
+  markRead(from: number, to: number) {
+    if (from < this.readFrom) this.readFrom = Math.max(from, this.rawOffset - 1)
+    if (to > this.readTo) this.readTo = Math.min(to, this.textEnd + 1)
+  }
 
   /// Get the character code at the given (document-relative)
   /// position.
-  char(pos: number) { return pos >= this.end ? -1 : this.text.charCodeAt(pos - this.offset) }
+  char(pos: number) {
+    if (pos < this.readFrom) this.readFrom = Math.max(pos, this.rawOffset - 1)
+    if (pos >= this.readTo) this.readTo = Math.min(pos + 1, this.textEnd + 1)
+    return pos >= this.textEnd ? -1 : this.src.charCodeAt(pos - this.rawOffset)
+  }
 
-  /// The position of the end of this inline section.
-  get end() { return this.offset + this.text.length }
+  /// The position of the end of this inline section. A parser that
+  /// reads it is taken to depend on where the section ends.
+  get end() {
+    this.markRead(this.textEnd, this.textEnd + 1)
+    return this.textEnd
+  }
+
 
   /// Get a substring of this inline section. Again uses
   /// document-relative positions.
-  slice(from: number, to: number) { return this.text.slice(from - this.offset, to - this.offset) }
+  slice(from: number, to: number) {
+    this.markRead(from, to > this.textEnd ? this.textEnd + 1 : to)
+    return this.src.slice(from - this.rawOffset, to - this.rawOffset)
+  }
 
   // The last search per closer string: from where, and what it found.
   private closers: {[closer: string]: {from: number, found: number}} = Object.create(null)
@@ -1888,12 +2404,16 @@ export class InlineContext {
   /// every later search for its closer fail, so a failed or found
   /// result is reused by later searches it still answers.
   closerAfter(closer: string, from: number) {
-    let last = this.closers[closer]
-    if (last && last.from <= from && (last.found < 0 || last.found >= from))
-      return last.found < 0 ? -1 : last.found + closer.length
-    let found = this.text.indexOf(closer, from)
-    this.closers[closer] = {from, found}
-    return found < 0 ? -1 : found + closer.length
+    let last = this.closers[closer], found
+    if (last && last.from <= from && (last.found < 0 || last.found >= from)) {
+      found = last.found
+    } else {
+      found = this.src.indexOf(closer, from)
+      this.closers[closer] = {from, found}
+    }
+    let end = found < 0 ? -1 : found + closer.length
+    this.markRead(from + this.rawOffset, end < 0 ? this.textEnd + 1 : end + this.rawOffset)
+    return end
   }
 
   // The last search per pattern for `firstMatchFrom`: from where, and
@@ -1902,14 +2422,21 @@ export class InlineContext {
 
   /// @internal
   /// The text-relative start of the first match of the global regexp
-  /// `re` at or after `from`, or the text's length. Whether `re`
-  /// matches at a position must not depend on where the search starts.
+  /// `re` at or after `from`, or the text's length. `re` must match
+  /// a single character, so whether it matches at a position does not
+  /// depend on where the search starts, and the search reads up to and
+  /// including that character.
   firstMatchFrom(re: RegExp, from: number) {
-    let last = this.searches.get(re)
-    if (last && last.from <= from && last.found >= from) return last.found
-    re.lastIndex = from
-    let m = re.exec(this.text), found = m ? m.index : this.text.length
-    this.searches.set(re, {from, found})
+    let last = this.searches.get(re), found
+    if (last && last.from <= from && last.found >= from) {
+      found = last.found
+    } else {
+      re.lastIndex = from
+      let m = re.exec(this.src)
+      found = m ? m.index : this.src.length
+      this.searches.set(re, {from, found})
+    }
+    this.markRead(from + this.rawOffset, found + this.rawOffset + 1)
     return found
   }
 
@@ -1922,7 +2449,7 @@ export class InlineContext {
   /// as `urlEnd` finds it. Each group in parentheses is scanned once
   /// and jumped over by later scans.
   urlEnd(start: number) {
-    let {text} = this, stops = this.parenStops || (this.parenStops = new Map)
+    let text = this.src, stops = this.parenStops || (this.parenStops = new Map)
     let open: number[] = [], pos = start, escaped = false
     for (; pos < text.length; pos++) {
       let ch = text.charCodeAt(pos)
@@ -1942,6 +2469,7 @@ export class InlineContext {
       }
     }
     for (let o of open) stops.set(o, pos)
+    this.markRead(start + this.rawOffset, pos + this.rawOffset + 1)
     return pos
   }
 
@@ -1953,47 +2481,70 @@ export class InlineContext {
   /// that no backslash escapes, or -1. `from` must not follow a
   /// backslash, so every search agrees on which characters are escaped.
   unescapedAfter(ch: number, from: number) {
-    let last = this.unescapedSearches[ch]
-    if (last && last.from <= from && (last.found < 0 || last.found >= from)) return last.found
-    let found = unescapedAfter(this.text, ch, from)
-    this.unescapedSearches[ch] = {from, found}
+    let last = this.unescapedSearches[ch], found
+    if (last && last.from <= from && (last.found < 0 || last.found >= from)) {
+      found = last.found
+    } else {
+      found = unescapedAfter(this.src, ch, from)
+      this.unescapedSearches[ch] = {from, found}
+    }
+    this.markRead(from + this.rawOffset, found < 0 ? this.textEnd + 1 : found + this.rawOffset + 1)
     return found
   }
 
-  // Each backtick run's closer, as `indexBacktickRuns` finds them.
-  // Built on the first code span search.
-  private backtickCloses: Map<number, number> | null = null
+  // Backtick runs indexed so far: each run's start mapped to the start
+  // of the next run of its length, or -1 while none is known. The index
+  // grows from the first run asked about, only as far as a search needs.
+  private backtickRuns: BacktickRuns | null = null
 
   /// @internal
   /// The text-relative start of the next run of as many backticks as
   /// the run starting at the text-relative position `start`, or -1.
-  /// `start` must begin a run.
-  closingBacktickRun(start: number) {
-    let closes = this.backtickCloses || (this.backtickCloses = indexBacktickRuns(this.text))
-    let close = closes.get(start)
-    return close == null ? -1 : close
+  /// `start` must begin a run of `size` backticks.
+  closingBacktickRun(start: number, size: number) {
+    let runs = this.backtickRuns || (this.backtickRuns = new BacktickRuns(this.src, start))
+    let close = runs.closeOf(start)
+    this.markRead(start + this.rawOffset, close < 0 ? this.textEnd + 1 : close + size + this.rawOffset + 1)
+    return close
   }
 
   /// @internal
   append(elt: Element | InlineDelimiter) {
     if (elt instanceof InlineDelimiter) {
-      if (elt.type == LinkStart || elt.type == ImageStart) this.linkStarts.push(this.parts.length)
+      if (isLinkStart(elt.type)) this.linkStarts.push(this.parts.length)
       // An emphasis closer that is only partly used leaves a delimiter
       // behind the node it closes. The empty slot before it takes that
       // node, so nothing after it has to shift.
       else if (isEmphasis(elt) && (elt.side & Mark.Close)) this.parts.push(null)
+      if ((elt.side & Mark.Open) && !elt.type.resolve && !isLinkStart(elt.type)) this.scopeOpeners.push(this.parts.length)
+      if (elt.type.resolve && (elt.side == Mark.Open || elt.side == Mark.Close)) this.countOpener(elt.type, elt.side == Mark.Open)
+      this.noteOpener(elt)
     }
     this.parts.push(elt)
     return elt.to
   }
 
-  /// @internal
-  /// The index in `parts` of the innermost link or image start, or -1.
-  lastLinkStart() {
+  // Note the type of an opener that a search may look for below the
+  // chunk searching.
+  private noteOpener(delim: InlineDelimiter) {
+    if ((delim.side & Mark.Open) && (delim.type.resolve || isLinkStart(delim.type))) this.openerTypes.add(delim.type)
+  }
+
+  // Count an opener of `type` in the chunk, or a closer, which closes
+  // one such opener if the chunk has one open.
+  private countOpener(type: DelimiterType, opens: boolean) {
+    let open = this.chunkOpeners.get(type) || 0
+    if (!opens && !open) return
+    this.chunkOpeners.set(type, open + (opens ? 1 : -1))
+    this.openInChunk += opens ? 1 : -1
+  }
+
+  // The index in `parts` of the innermost link or image start, or -1.
+  private topLinkStart() {
     let starts = this.linkStarts
     while (starts.length) {
       let i = starts[starts.length - 1], part = this.parts[i]
-      if (part instanceof InlineDelimiter && (part.type == LinkStart || part.type == ImageStart)) return i
+      if (part instanceof InlineDelimiter && isLinkStart(part.type)) return i
       starts.pop()
       if (this.linkStartsInvalidBelow > starts.length) this.linkStartsInvalidBelow = starts.length
     }
@@ -2001,15 +2552,26 @@ export class InlineContext {
   }
 
   /// @internal
+  /// The index in `parts` of the innermost link or image start, or -1.
+  lastLinkStart() {
+    let i = this.topLinkStart()
+    if (i < 0) this.needsNoLinkStart = true
+    return i
+  }
+
+  /// @internal
   /// Mark every link start before the innermost one invalid: a link
-  /// may not contain another.
+  /// may not contain another. A chunk that does this does it to all the
+  /// link starts below it, whichever they are.
   invalidateOuterLinkStarts() {
     let starts = this.linkStarts
     for (let k = this.linkStartsInvalidBelow; k < starts.length; k++) {
       let part = this.parts[starts[k]]
-      if (part instanceof InlineDelimiter && part.type == LinkStart) part.side = Mark.None
+      if (part instanceof InlineDelimiter && part.type == LinkStart && part.side)
+        this.parts[starts[k]] = new InlineDelimiter(LinkStart, part.from, part.to, Mark.None)
     }
     this.linkStartsInvalidBelow = starts.length
+    this.invalidatesLinkStarts = true
   }
 
   /// Add a [delimiter](#DelimiterType) at this given position. `open`
@@ -2023,7 +2585,10 @@ export class InlineContext {
   /// Returns true when there is an unmatched link or image opening
   /// token before the current position.
   get hasOpenLink() {
-    return this.lastLinkStart() > -1
+    let i = this.topLinkStart()
+    if (i < 0) this.needsNoLinkStart = true
+    else if (i < this.linkStartSeen) this.linkStartSeen = i
+    return i > -1
   }
 
   /// Add an inline element. Returns the end of the element.
@@ -2034,20 +2599,29 @@ export class InlineContext {
   /// Resolve markers between this.parts.length and from, wrapping matched markers in the
   /// appropriate node and updating the content of this.parts. @internal
   resolveMarkers(from: number) {
-    // Whether an opener matches a closer depends only on the closer's
-    // type, whether it can also open, and its size modulo three. When
-    // no opener matches, later closers with the same key need not look
-    // below where that search ended: openers are only ever removed.
-    let bottoms = new Map<DelimiterType, number[]>()
+    this.matchDelimiters(from, from, new Map)
+    return this.elementsFrom(from)
+  }
+
+  // Match the closers from index `closersFrom` on with openers at or
+  // above `floor`, wrapping each pair in its node. Returns the types of
+  // the closers that found no opener. Whether an opener
+  // matches a closer depends only on the closer's type, whether it can
+  // also open, and its size modulo three. When no opener matches, later
+  // closers with the same key need not look below where that search
+  // ended, since openers are only ever removed: `bottoms` keeps those
+  // floors, and carries them across calls over the same parts.
+  private matchDelimiters(closersFrom: number, floor: number, bottoms: Map<DelimiterType, number[]>) {
+    let failed: DelimiterType[] = []
     // Scan forward, looking for closing tokens
-    for (let i = from; i < this.parts.length; i++) {
+    for (let i = closersFrom; i < this.parts.length; i++) {
       let close = this.parts[i]
       if (!(close instanceof InlineDelimiter && close.type.resolve && (close.side & Mark.Close))) continue
 
       let emp = isEmphasis(close)
       let closeSize = close.to - close.from
       let typeBottoms = bottoms.get(close.type)
-      if (!typeBottoms) bottoms.set(close.type, typeBottoms = [from, from, from, from, from, from])
+      if (!typeBottoms) bottoms.set(close.type, typeBottoms = [floor, floor, floor, floor, floor, floor])
       let key = (close.side & Mark.Open ? 3 : 0) + close.size % 3
       let open: InlineDelimiter | undefined, j = i - 1
       // Continue scanning for a matching opening token
@@ -2063,9 +2637,9 @@ export class InlineContext {
       }
       if (!open) {
         typeBottoms[key] = i
+        if (!failed.includes(close.type)) failed.push(close.type)
         continue
       }
-
       let type = close.type.resolve, content = []
       let start = open.from, end = close.to
       // Emphasis marker effect depends on the character count. Size consumed is minimum of the two
@@ -2093,8 +2667,11 @@ export class InlineContext {
       if (keep) this.parts[i-- - 1] = element
       else this.parts[i] = element
     }
+    return failed
+  }
 
-    // Collect the elements remaining in this.parts into an array.
+  // The elements in `parts` from index `from` on.
+  private elementsFrom(from: number) {
     let result = []
     for (let i = from; i < this.parts.length; i++) {
       let part = this.parts[i]
@@ -2107,10 +2684,27 @@ export class InlineContext {
   /// no delimiter is found, or an index that can be passed to
   /// [`takeContent`](#InlineContext.takeContent) otherwise.
   findOpeningDelimiter(type: DelimiterType) {
-    for (let i = this.parts.length - 1; i >= 0; i--) {
+    // Below the chunk being tokenized, only link starts and openers
+    // matched at the end can be open (see `mayEndChunk`), so not
+    // finding one of those depends on all the parts below.
+    let below = !!type.resolve || isLinkStart(type)
+    for (let i = this.parts.length - 1; i >= (below ? 0 : this.chunkPart); i--) {
       let part = this.parts[i]
-      if (part instanceof InlineDelimiter && part.type == type && (part.side & Mark.Open)) return i
+      // A parse in one piece would see the openers such a chunk hides.
+      // The parse starts over without them (see `tokenizeChunks`).
+      if (part instanceof ChunkElement && part.hides.includes(type)) {
+        this.looksUpMatched = true
+        return null
+      }
+      if (part instanceof InlineDelimiter && part.type == type && (part.side & Mark.Open)) {
+        // Found below the chunk without chunks becoming tree elements,
+        // the opener may be one they would hide.
+        if (type.resolve && i < this.chunkPart && !this.collapse) this.looksUpMatched = true
+        this.useOpener(i)
+        return i
+      }
     }
+    if (below && !this.needsNoOpener.includes(type)) this.needsNoOpener.push(type)
     return null
   }
 
@@ -2120,6 +2714,8 @@ export class InlineContext {
   /// resolve delimiters inside of them, and return them as an array
   /// of elements.
   takeContent(startIndex: number) {
+    this.useOpener(startIndex)
+    this.expandChunks(startIndex)
     let content = this.resolveMarkers(startIndex)
     this.parts.length = startIndex
     return content
@@ -2130,14 +2726,33 @@ export class InlineContext {
   /// [`findOpeningDelimiter`](#InlineContext.findOpeningDelimiter).
   /// Returns null if there is no delimiter at this index.
   getDelimiterAt(index: number): {from: number, to: number, type: DelimiterType} | null {
+    this.useOpener(index)
     let part = this.parts[index]
     return part instanceof InlineDelimiter ? part : null
+  }
+
+  // Put the elements of each chunk from index `from` on that became
+  // one tree element back in its place, so that content taken from
+  // there holds the elements a parse in one piece gives. The parts
+  // after `from` are about to be cut, so moving them is safe.
+  private expandChunks(from: number) {
+    for (let i = from; i < this.parts.length; i++) {
+      let part = this.parts[i]
+      if (!(part instanceof ChunkElement)) continue
+      let elements = part.elements()
+      this.parts.splice(i, 1, ...elements)
+      i += elements.length - 1
+    }
   }
 
   /// Skip space after the given (document) position, returning either
   /// the position of the next non-space character or the end of the
   /// section.
-  skipSpace(from: number) { return skipSpace(this.text, from - this.offset) + this.offset }
+  skipSpace(from: number) {
+    let pos = skipSpace(this.src, from - this.rawOffset) + this.rawOffset
+    this.markRead(from, pos + 1)
+    return pos
+  }
 
   /// Create an [`Element`](#Element) for a syntax node.
   elt(type: string, from: number, to: number, children?: readonly Element[]): Element
@@ -2145,6 +2760,219 @@ export class InlineContext {
   elt(type: string | Tree, from: number, to?: number, children?: readonly Element[]): Element {
     if (typeof type == "string") return elt(this.parser.getNodeType(type), from, to!, children)
     return new TreeElement(type, from)
+  }
+
+  /// @internal
+  /// Start a chunk at `pos`, after the parts so far, with nothing read.
+  startChunk(pos: number) {
+    this.chunkStart = this.readFrom = this.readTo = pos
+    this.chunkPart = this.parts.length
+    this.reached = -1
+    this.needsNoLinkStart = this.invalidatesLinkStarts = this.joinedCollapsed = false
+    this.needsNoOpener = []
+    this.unmatchedClosers = []
+    this.linkStartSeen = NoPart
+    this.chunkOpeners.clear()
+    this.openInChunk = 0
+  }
+
+  /// @internal
+  /// Note that a decision depends on the part at index `i`.
+  useOpener(i: number) {
+    if (i < this.chunkPart && (this.reached < 0 || i < this.reached)) this.reached = i
+  }
+
+  /// @internal
+  /// Join the chunks at the end of `chunks` that the last step reached
+  /// into to the chunk being tokenized.
+  joinReached(chunks: ParsedChunk[]) {
+    if (this.reached < 0) return
+    while (chunks.length && this.reached > -1 && this.reached < this.chunkPart) this.join(chunks.pop()!)
+    this.reached = -1
+  }
+
+  // Make the chunk before the one being tokenized part of it.
+  private join(chunk: ParsedChunk) {
+    this.countOpenBelow(chunk, -1)
+    this.chunkStart = chunk.from
+    this.chunkPart = chunk.part
+    this.markRead(chunk.readFrom, chunk.readTo)
+    if (chunk.needsNoLinkStart) this.needsNoLinkStart = true
+    for (let type of chunk.needsNoOpener) if (!this.needsNoOpener.includes(type)) this.needsNoOpener.push(type)
+    for (let type of chunk.unmatchedClosers) if (!this.unmatchedClosers.includes(type)) this.unmatchedClosers.push(type)
+    if (chunk.invalidatesLinkStarts) this.invalidatesLinkStarts = true
+    if (chunk.collapsed) this.joinedCollapsed = true
+    this.linkStartSeen = Math.min(this.linkStartSeen, chunk.linkStartSeen)
+  }
+
+  /// @internal
+  /// Whether the chunk may end at `pos`: at a word boundary, with no
+  /// opener open that an inline parser would look up only above the
+  /// chunk.
+  mayEndChunk(pos: number) {
+    let before = this.src.charCodeAt(pos - this.rawOffset - 1)
+    if (before != 10 /* '\n' */ && !(before == 32 && this.src.charCodeAt(pos - this.rawOffset) > 32)) return false
+    return !this.scopeOpenerOpen()
+  }
+
+  /// @internal
+  /// Whether an opener that an inline parser would look up only above
+  /// the chunk is open.
+  scopeOpenerOpen() {
+    for (let list = this.scopeOpeners; this.firstScopeOpener < list.length; this.firstScopeOpener++) {
+      let part = this.parts[list[this.firstScopeOpener]]
+      if (part instanceof InlineDelimiter && (part.side & Mark.Open)) return true
+    }
+    return false
+  }
+
+  /// @internal
+  /// Whether the chunk is long enough to end at `pos`. Past `ChunkSize`
+  /// it waits for a place where it holds no open link start and no
+  /// opener that a closer in it didn't close, so emphasis rarely crosses
+  /// its end and it can become one tree element. Past twice that, it
+  /// ends anyway.
+  longEnough(pos: number) {
+    let length = pos - this.chunkStart
+    if (length < ChunkSize) return false
+    return length >= 2 * ChunkSize || this.openInChunk == 0 && this.topLinkStart() < this.chunkPart
+  }
+
+  /// @internal
+  /// End the chunk at `pos`. Its emphasis is matched on its own, and
+  /// when every closer finds an opener there and no delimiter a later
+  /// part could use is left, its parts become one tree element.
+  /// Matching all the paragraph's parts then gives the same inside it,
+  /// since no closer in it reaches out and nothing outside can reach
+  /// in. Otherwise its tokens stay as they are, to be matched with the
+  /// rest.
+  endChunk(pos: number): ParsedChunk {
+    let start = this.chunkStart, part = this.chunkPart
+    let collapsing = this.collapsing(), unmatched = collapsing ? this.collapseParts(part, start, pos) : null
+    for (let type of unmatched || []) if (!this.unmatchedClosers.includes(type)) this.unmatchedClosers.push(type)
+    let chunk = {from: start, to: pos, part, readFrom: this.readFrom, readTo: this.readTo,
+                 needsNoOpener: this.needsNoOpener, unmatchedClosers: this.unmatchedClosers,
+                 needsNoLinkStart: this.needsNoLinkStart, linkStartSeen: this.linkStartSeen,
+                 invalidatesLinkStarts: this.invalidatesLinkStarts, tokens: this.parts.slice(part), base: start,
+                 collapsed: !!unmatched || this.joinedCollapsed, keptForLookups: !collapsing,
+                 openTypes: this.openTypesFrom(part), old: null}
+    this.countOpenBelow(chunk, 1)
+    return chunk
+  }
+
+  // Whether chunks may become one tree element: not once an inline
+  // parser looked up an opener matched at the end.
+  private collapsing() { return this.collapse && !this.looksUpMatched }
+
+  // Make the parts from index `part` on, which span `start` to `end`,
+  // one tree element, when nothing later can reach them: they hold no
+  // link start, no opener is left open after matching, and a closer
+  // that found no opener there finds none open in the chunks before
+  // either. Returns the types of those closers, or null when it didn't.
+  // Whether the parts from `part` on hold an opener that matching at
+  // the end can't close, or a link start, even one a nested link made
+  // invalid: a later `]` still takes it.
+  private holdsUnmatchable(part: number) {
+    for (let i = part; i < this.parts.length; i++) {
+      let token = this.parts[i]
+      if (token instanceof InlineDelimiter && (isLinkStart(token.type) || (token.side & Mark.Open) && !token.type.resolve)) return true
+    }
+    return false
+  }
+
+  private collapseParts(part: number, start: number, end: number): readonly DelimiterType[] | null {
+    if (part == this.parts.length || this.holdsUnmatchable(part)) return null
+    let tokens = this.parts.slice(part), hides = hiddenOpeners(tokens)
+    // A chunk joined to this one may have become one tree element
+    // already. Its elements are needed to build one from both, and it
+    // stays as it was if this one doesn't become one.
+    this.expandChunks(part)
+    let unmatched = this.matchDelimiters(part, part, new Map)
+    if (!this.nothingOpenFrom(part) || unmatched.some(type => this.openBelow.get(type))) {
+      this.parts.length = part
+      for (let token of tokens) this.parts.push(token)
+      return null
+    }
+    let elements = this.elementsFrom(part)
+    let tree = new Buffer(this.parser.nodeSet).writeElements(elements, -start).finish(Type.None, end - start)
+    this.parts.length = part
+    this.parts.push(new ChunkElement(tree, start, holdsTree(elements) ? elements : null, start, hides))
+    while (this.scopeOpeners.length && this.scopeOpeners[this.scopeOpeners.length - 1] >= part) this.scopeOpeners.pop()
+    this.firstScopeOpener = Math.min(this.firstScopeOpener, this.scopeOpeners.length)
+    this.holdsCollapsed = true
+    return unmatched
+  }
+
+  // Whether matching left no opener in the parts from index `from` on.
+  // A closer left there can't take a later opener.
+  private nothingOpenFrom(from: number) {
+    for (let i = from; i < this.parts.length; i++) {
+      let part = this.parts[i]
+      if (part instanceof InlineDelimiter && (part.side & Mark.Open)) return false
+    }
+    return true
+  }
+
+  // The types of the openers matched at the end in the parts from index
+  // `from` on.
+  private openTypesFrom(from: number) {
+    let types: DelimiterType[] = []
+    for (let i = from; i < this.parts.length; i++) {
+      let part = this.parts[i]
+      if (part instanceof InlineDelimiter && part.type.resolve && (part.side & Mark.Open) && !types.includes(part.type))
+        types.push(part.type)
+    }
+    return types
+  }
+
+  // Count the openers a finished chunk leaves open for the chunks after
+  // it, or stop counting them when it is joined again.
+  private countOpenBelow(chunk: ParsedChunk, by: 1 | -1) {
+    for (let type of chunk.openTypes) this.openBelow.set(type, (this.openBelow.get(type) || 0) + by)
+  }
+
+  /// @internal
+  /// Take the old token chunk `usable` as the chunk starting here, when
+  /// what it required of the link starts below still holds: add its
+  /// tokens, moved to their new place, after doing to the link starts
+  /// below what it did. Tokenizing its text would give the same parts,
+  /// since its parse read only text an edit left alone. Returns the
+  /// chunk, or null.
+  take(usable: UsableChunk): ParsedChunk | null {
+    let {chunk, from} = usable, top = this.topLinkStart()
+    if (top < 0 ? chunk.needsLinkStart : chunk.needsNoLinkStart) return null
+    if (chunk.needsNoOpener.some(type => this.openerTypes.has(type as DelimiterType)) ||
+        chunk.unmatchedClosers.some(type => this.openBelow.get(type as DelimiterType))) return null
+    if (chunk.collapsed && !this.collapse) return null
+    if (chunk.collapsed) this.holdsCollapsed = true
+    if (chunk.invalidatesLinkStarts) this.invalidateOuterLinkStarts()
+    // Only this parser stores token chunks, so their tokens are parts.
+    let by = from - chunk.base, part = this.parts.length, to = from + chunk.length, tokens = chunk.tokens as readonly Part[]
+    for (let token of tokens) {
+      if (token instanceof InlineDelimiter) {
+        if (isLinkStart(token.type)) this.linkStarts.push(this.parts.length)
+        this.noteOpener(token)
+      }
+      this.parts.push(token && by ? token.shifted(by) : token)
+    }
+    let taken: ParsedChunk = {
+      from, to, part, readFrom: from - chunk.back, readTo: from + chunk.ahead,
+      needsNoOpener: chunk.needsNoOpener as readonly DelimiterType[],
+      unmatchedClosers: chunk.unmatchedClosers as readonly DelimiterType[],
+      needsNoLinkStart: chunk.needsNoLinkStart, linkStartSeen: chunk.needsLinkStart ? top : NoPart,
+      invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens, base: chunk.base,
+      collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups, openTypes: [], old: usable
+    }
+    // A chunk that kept its tokens only for a lookup that is gone may
+    // become one tree element now, and its group a new tree.
+    if (chunk.keptForLookups && this.collapsing()) {
+      let unmatched = this.collapseParts(part, from, to)
+      taken = {...taken, tokens: this.parts.slice(part), base: from, collapsed: !!unmatched,
+               unmatchedClosers: unmatched || taken.unmatchedClosers, keptForLookups: false, old: null}
+    }
+    taken = {...taken, openTypes: this.openTypesFrom(part)}
+    this.countOpenBelow(taken, 1)
+    return taken
   }
 
   /// The opening delimiter type used by the standard link parser.
@@ -2219,6 +3047,18 @@ function findBlankLine(from: number, to: number, input: Input, rangeMap: RangeMa
   })
   return found < 0 ? from : found
 }
+
+// A paragraph's inline content is split into chunks of at least this
+// many characters once it holds four of them. Smaller chunks reparse
+// less around an edit and cost more nodes.
+// A chunk that ends within `MinChunk` of an old chunk start runs on to it.
+const ChunkSize = 2048, ChunkedFrom = 4 * ChunkSize, MinChunk = ChunkSize / 4
+
+// Above any part index. A small integer, not Infinity: V8 stores a
+// field that only ever holds small integers unboxed, and a field that
+// switches to a double changes the shape of every InlineContext, so
+// each inline parser's access to it turns polymorphic.
+const NoPart = 0x3fffffff
 
 // These are blocks that can span blank lines, and should thus only be
 // reused if their next sibling is also being reused.

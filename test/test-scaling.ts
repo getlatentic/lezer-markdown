@@ -267,7 +267,7 @@ describe("Cached inline scans", () => {
       if (text[at] != "`" || at && text[at - 1] == "`") return
       let end = at
       while (text[end] == "`") end++
-      ist(cx.closingBacktickRun(at), freshBacktickRun(text, end - at, end))
+      ist(cx.closingBacktickRun(at, end - at), freshBacktickRun(text, end - at, end))
     })
   })
 

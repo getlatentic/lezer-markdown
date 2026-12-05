@@ -21,7 +21,8 @@
     "getdocs-ts": "^0.1.0",
     "ist": "^1.1.1",
     "mocha": "^10.2.0",
-    "typescript": "^5.9.3"
+    "typescript": "^5.9.3",
+    "upstream-markdown": "npm:@lezer/markdown@1.8.3"
   },
   "dependencies": {
     "@lezer/common": "^1.5.6",
