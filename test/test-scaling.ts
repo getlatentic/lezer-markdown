@@ -84,6 +84,16 @@ describe("A paragraph in a quote", () => {
   it("takes linear time in the number of quote marks inside one inline node", () => linear(copies => "> *a\n" + "> b\n".repeat(copies) + "> c*\n"))
 })
 
+// A paragraph that starts like a link reference definition is checked
+// line by line until the definition ends or can no longer succeed.
+describe("A paragraph that starts like a link reference definition", () => {
+  const lines = (first: string) => (copies: number) => first + "c\n".repeat(copies)
+  it("takes linear time in the lines after a title that stays open", () => linear(lines("[a]: b '\n")))
+  it("takes linear time in the lines after a label that stays open", () => linear(lines("[a\n")))
+  it("takes linear time in the lines after text that follows the URL", () => linear(lines("[a]: b c\n")))
+  it("takes linear time in the lines after text that follows the title", () => linear(lines("[a]: b 'x' y\n")))
+})
+
 // Past a few thousand levels, collecting the deep tree costs more than
 // parsing it, so these stay below that. Collection still adds pauses
 // that grow with the heap, which pushed the ratio to 26 once in a full

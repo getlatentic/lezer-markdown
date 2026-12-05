@@ -1063,6 +1063,19 @@ line2
 {P:{Ln:{L:[}foo{L:]}}}
 `)
 
+  test("Link reference definitions (parenthesized title over lines)", `
+{LR:{LL:[foo]}{L::} {URL:/url} {LT:(the
+title)}}
+
+{P:{Ln:{L:[}foo{L:]}}}
+`)
+
+  test("Link reference definitions (line after a title over lines)", `
+{LR:{LL:[foo]}{L::} {URL:/url} {LT:'the
+title'}}
+{P:bar}
+`)
+
   test("Link reference definitions (example 166)", `
 {P:{Ln:{L:[}foo{L:]}}: /url 'title}
 

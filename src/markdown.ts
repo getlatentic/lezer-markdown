@@ -658,11 +658,16 @@ const enum RefStage { Failed = -1, Start, Label, Link, Title }
 // doesn't and a valid link is available ending before that line, it finishes that.
 // Similarly, on `finish` (when the leaf is terminated by external circumstances), it
 // creates a link reference if there's a valid reference up to the current point.
+// It fails as soon as no later line can make the reference valid, and while a
+// title is open it looks only at each new line until one can close it, so the
+// lines of a long paragraph are each read a bounded number of times.
 class LinkReferenceParser implements LeafBlockParser {
   stage = RefStage.Start
   elts: Element[] = []
   pos = 0
   start: number
+  // The character that closes the open title, or -1.
+  titleCloser = -1
 
   constructor(leaf: LeafBlock) {
     this.start = leaf.start
@@ -671,7 +676,9 @@ class LinkReferenceParser implements LeafBlockParser {
 
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
     if (this.stage == RefStage.Failed) return false
-    let content = leaf.content + "\n" + line.scrub()
+    let text = line.scrub()
+    if (this.titleCloser > -1 && unescapedAfter(text, this.titleCloser, 0) < 0) return false
+    let content = leaf.content + "\n" + text
     let finish = this.advance(content)
     if (finish > -1 && finish < content.length) return this.complete(cx, leaf, finish)
     return false
@@ -713,16 +720,30 @@ class LinkReferenceParser implements LeafBlockParser {
       } else if (this.stage == RefStage.Label) {
         if (!this.nextStage(parseURL(content, skipSpace(content, this.pos), this.start))) return -1
       } else if (this.stage == RefStage.Link) {
-        let skip = skipSpace(content, this.pos), end = 0
+        this.titleCloser = -1
+        let skip = skipSpace(content, this.pos), title: Element | null | false = false
         if (skip > this.pos) {
-          let title = parseLinkTitle(content, skip, this.start)
+          title = parseLinkTitle(content, skip, this.start)
           if (title) {
             let titleEnd = lineEnd(content, title.to - this.start)
-            if (titleEnd > 0) { this.nextStage(title); end = titleEnd }
+            if (titleEnd > 0) {
+              this.nextStage(title)
+              return titleEnd < content.length ? titleEnd : -1
+            }
           }
         }
-        if (!end) end = lineEnd(content, this.pos)
-        return end > 0 && end < content.length ? end : -1
+        // Without a title, the reference ends at the URL's line, when
+        // only space follows the URL there. Otherwise only a title
+        // opened on that line and closed on a later one can end it.
+        let end = lineEnd(content, this.pos)
+        if (end > -1) return end < content.length ? end : -1
+        if (title === null) {
+          let open = content.charCodeAt(skip)
+          this.titleCloser = open == 40 /* '(' */ ? 41 /* ')' */ : open
+        } else {
+          this.stage = RefStage.Failed
+        }
+        return -1
       } else { // RefStage.Title
         return lineEnd(content, this.pos)
       }
@@ -2294,9 +2315,10 @@ function parseLinkLabel(text: string, start: number, offset: number, requireNonW
       if (ch == 92 /* '\\' */) escaped = true
     }
   }
-  // Running into the text's end depends on where it ends.
+  // Running into the text's end depends on where it ends. A label
+  // longer than the limit is not one, whatever follows.
   if (cx) cx.markRead(start + offset, end + offset + (end == text.length ? 1 : 0))
-  return null
+  return end == text.length ? null : false
 }
 
 /// Inline parsing functions get access to this context, and use it to
