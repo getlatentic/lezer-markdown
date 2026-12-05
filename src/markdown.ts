@@ -405,16 +405,10 @@ function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean) {
   return count < 3 ? -1 : 1
 }
 
-function inList(cx: BlockContext, type: Type) {
-  for (let i = cx.stack.length - 1; i >= 0; i--)
-    if (cx.stack[i].type == type) return true
-  return false
-}
-
 function isBulletList(line: Line, cx: BlockContext, breaking: boolean) {
   return (line.next == 45 || line.next == 43 || line.next == 42 /* '-+*' */) &&
     (line.pos == line.text.length - 1 || space(line.text.charCodeAt(line.pos + 1))) &&
-    (!breaking || inList(cx, Type.BulletList) || line.skipSpace(line.pos + 2) < line.text.length) ? 1 : -1
+    (!breaking || line.skipSpace(line.pos + 2) < line.text.length) ? 1 : -1
 }
 
 function isOrderedList(line: Line, cx: BlockContext, breaking: boolean) {
@@ -428,8 +422,7 @@ function isOrderedList(line: Line, cx: BlockContext, breaking: boolean) {
   if (pos == line.pos || pos > line.pos + 9 ||
       (next != 46 && next != 41 /* '.)' */) ||
       (pos < line.text.length - 1 && !space(line.text.charCodeAt(pos + 1))) ||
-      breaking && !inList(cx, Type.OrderedList) &&
-      (line.skipSpace(pos + 1) == line.text.length || pos > line.pos + 1 || line.next != 49 /* '1' */))
+      breaking && (line.skipSpace(pos + 1) == line.text.length || pos > line.pos + 1 || line.next != 49 /* '1' */))
     return -1
   return pos + 1 - line.pos
 }
@@ -787,12 +780,21 @@ const DefaultLeafBlocks: {[name: string]: (cx: BlockContext, leaf: LeafBlock) =>
   SetextHeading() { return new SetextHeadingParser }
 }
 
+// An empty list item and a list starting past 1 can't interrupt a
+// paragraph, but a line that doesn't continue every open container is
+// outside the paragraph's block, so it can start them. A custom HTML
+// tag can't start a block on such a line: the line is then text that
+// continues the paragraph, which is what makes it lazy.
+function inParagraphBlock(cx: BlockContext, line: Line) {
+  return line.depth == cx.stack.length
+}
+
 const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
   (_, line) => isAtxHeading(line) >= 0,
   (_, line) => isFencedCode(line) >= 0,
   (_, line) => isBlockquote(line),
-  (p, line) => isBulletList(line, p, true) >= 0,
-  (p, line) => isOrderedList(line, p, true) >= 0,
+  (p, line) => isBulletList(line, p, inParagraphBlock(p, line)) >= 0,
+  (p, line) => isOrderedList(line, p, inParagraphBlock(p, line)) >= 0,
   (p, line) => isHorizontalRule(line, p, true) >= 0,
   (p, line) => isHTMLBlock(line, p, true) >= 0
 ]

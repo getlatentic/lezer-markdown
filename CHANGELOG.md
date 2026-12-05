@@ -24,6 +24,8 @@ Each line of an indented code block needs four columns past its own containers' 
 
 Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
 
+A line that doesn't continue every open container can start an empty list item, an ordered list starting past 1, or an HTML block of the kind that can't interrupt a paragraph, as CommonMark specifies. 1.8.3 read such a line as lazy paragraph text. In return, a line inside a list item no longer starts those blocks just because a list is open: `- a` followed by an indented `-` underlines a heading, as CommonMark specifies.
+
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
 
 Keep a node an inline parser adds as a prebuilt tree (`cx.elt(tree, at)`). 1.8.3 dropped it from the paragraph and from any emphasis around it.

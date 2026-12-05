@@ -52,6 +52,36 @@ describe("CommonMark spec", () => {
 {Q:{q:>}	  {CB:{cT:foo}}}
 `)
 
+  // A line that doesn't continue every open container can start an
+  // empty list item or a list starting past 1. Only a line inside them
+  // all continues a paragraph that those would otherwise interrupt.
+  test("A lazy line can start an empty list item", `
+{Q:{q:>} {P:a}}
+{BL:{LI:{l:*}}}
+`)
+
+  test("A lazy line can start an ordered list past 1", `
+{BL:{LI:{l:-} {P:a}}}
+{OL:{LI:{l:2.} {P:x}}}
+`)
+
+  // A custom HTML tag can't interrupt a paragraph, so the line is text
+  // that continues it, which is what makes it lazy.
+  test("A lazy custom HTML tag continues the paragraph", `
+{Q:{q:>} {P:a
+{HT:<x-y>}}}
+`)
+
+  test("A line inside a list item continues a paragraph an empty item would interrupt", `
+{BL:{LI:{l:-} {SH2:a
+  {h:-}}}}
+`)
+
+  test("A line inside a list item continues a paragraph an ordered list past 1 would interrupt", `
+{OL:{LI:{l:1.} {P:a
+   2. b}}}
+`)
+
   test("Tabs after a continuing quote marker keep the columns past its space", `
 {Q:{q:>} {P:a}
 {q:>}
