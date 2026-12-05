@@ -50,20 +50,16 @@ export class RangeMap {
     return rel + this.gapsBefore[lo]
   }
 
+  // The document position of the relative position `rel` as an end:
+  // at a range's end it stays there.
+  endToAbsolute(rel: number) {
+    return rel > this.ranges[0].from ? this.toAbsolute(rel - 1) + 1 : this.toAbsolute(rel)
+  }
+
   // Whether `pos` is the end of a range other than the last, where the
   // parsed text continues in the next range.
   isInnerEnd(pos: number) {
     let i = this.rangeAt(pos - 1)
     return i < this.ranges.length - 1 && this.ranges[i].to == pos
-  }
-
-  // The parts of `from`..`to` inside the ranges, last first.
-  partsBack(from: number, to: number) {
-    let parts: Range[] = []
-    for (let i = this.rangeAt(Math.max(from, to - 1)); i >= 0 && this.ranges[i].to > from; i--) {
-      let a = Math.max(from, this.ranges[i].from), b = Math.min(to, this.ranges[i].to)
-      if (a < b) parts.push({from: a, to: b})
-    }
-    return parts
   }
 }

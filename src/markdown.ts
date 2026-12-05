@@ -27,9 +27,17 @@ class CompositeBlock {
     this.hashProp = [[NodeProp.contextHash, hash]]
   }
 
-  addChild(child: Tree, pos: number) {
-    if (child.prop(NodeProp.contextHash) != this.hash)
-      child = new Tree(child.type, child.children, child.positions, child.length, this.hashProp)
+  // Add a child, giving it this block's context hash. `ahead`, when
+  // given, is how far past the child's end the parse had read when it
+  // built the child; a reused child keeps the distance it has.
+  addChild(child: Tree, pos: number, ahead?: number) {
+    let reads = ahead != null && ahead > 0
+    if (reads || child.prop(NodeProp.contextHash) != this.hash) {
+      // Later props replace earlier ones with the same key.
+      let props: [NodeProp<any> | number, any][] = [...child.propValues, [NodeProp.contextHash, this.hash]]
+      if (reads) props.push([NodeProp.lookAhead, ahead])
+      child = new Tree(child.type, child.children, child.positions, child.length, props)
+    }
     this.children.push(child)
     this.positions.push(pos)
   }
@@ -37,8 +45,7 @@ class CompositeBlock {
   toTree(nodeSet: NodeSet, end = this.end) {
     let last = this.children.length - 1
     if (last >= 0) end = Math.max(end, this.positions[last] + this.children[last].length + this.from)
-    let makeTree: MakeTree = (children, positions, length) =>
-      new Tree(NodeType.none, children, positions, length, this.hashProp)
+    let makeTree = groupMaker(this.hashProp)
     let {children, positions} = isMixed(this.children) ? groupRuns(this.children, this.positions, makeTree)
       : {children: this.children, positions: this.positions}
     return new Tree(nodeSet.types[this.type], children, positions, end - this.from).balance({makeTree})
@@ -47,6 +54,25 @@ class CompositeBlock {
 
 // The signature `Tree.balance` takes for building its groups.
 type MakeTree = (children: readonly (Tree | TreeBuffer)[], positions: readonly number[], length: number) => Tree
+
+// How far past its end the parse read when it built a node.
+function readsAhead(node: Tree | TreeBuffer) {
+  return node instanceof Tree ? node.prop(NodeProp.lookAhead) || 0 : 0
+}
+
+// Build groups with the given context hash. A group records the
+// furthest any of its children read past the group's end, so reuse can
+// take it whole.
+function groupMaker(hashProp: [NodeProp<any>, any][] | undefined): MakeTree {
+  return (children, positions, length) => {
+    let ahead = 0
+    for (let i = 0; i < children.length; i++)
+      ahead = Math.max(ahead, positions[i] + children[i].length + readsAhead(children[i]) - length)
+    let props: [NodeProp<any>, any][] = hashProp ? hashProp.slice() : []
+    if (ahead > 0) props.push([NodeProp.lookAhead, ahead])
+    return new Tree(NodeType.none, children, positions, length, props)
+  }
+}
 
 // Whether a block's children mix reused groups of nodes with other
 // nodes. Balancing counts a group that holds anything but groups as
@@ -830,6 +856,12 @@ export class BlockContext implements PartialParse {
     return this.absoluteLineStart
   }
 
+  // The document position just past the furthest text the parse has
+  // read, counting the end of the parsed text as one character. A
+  // block the parse builds depends on no text past this point, which
+  // it records so a later parse can tell whether to reuse it.
+  private readTo = 0
+
   advance() {
     if (this.stoppedAt != null && this.absoluteLineStart > this.stoppedAt)
       return this.finish()
@@ -920,6 +952,7 @@ export class BlockContext implements PartialParse {
     let text = this.input.read(start, bound)
     let next = text.lastIndexOf("\n"), last = next < 0 ? -1 : text.lastIndexOf("\n", next - 1)
     if (last < end - start) return false
+    this.readTo = Math.max(this.readTo, start + next + 1)
     leaf.content += "\n" + text.slice(0, last)
     this.lineStart = this.absoluteLineStart = start + text.lastIndexOf("\n", last - 1) + 1
     this.readLine()
@@ -1006,6 +1039,7 @@ export class BlockContext implements PartialParse {
     if (start >= this.to) {
       r.end = start
       r.text = ""
+      this.readTo = Math.max(this.readTo, this.to + 1)
       return r
     }
     let text = this.lineChunkAt(start, rangeI)
@@ -1023,6 +1057,8 @@ export class BlockContext implements PartialParse {
       text = parts.join("")
     }
     r.text = text
+    // The line's text and what follows it: a line break or the end.
+    this.readTo = Math.max(this.readTo, r.end + 1)
     return r
   }
 
@@ -1075,13 +1111,27 @@ export class BlockContext implements PartialParse {
   /// @internal
   addNode(block: Type | Tree, from: number, to?: number) {
     if (typeof block == "number") block = new Tree(this.parser.nodeSet.types[block], none, none, (to ?? this.prevLineEnd()) - from)
-    this.block.addChild(block, from - this.block.from)
+    this.addBuilt(this.block, block, from)
   }
 
   /// Add a block element. Can be called by [block
   /// parsers](#BlockParser.parse).
   addElement(elt: Element) {
-    this.block.addChild(elt.toTree(this.parser.nodeSet), elt.from - this.block.from)
+    this.addBuilt(this.block, elt.toTree(this.parser.nodeSet), elt.from)
+  }
+
+  /// @internal
+  /// Count the text a reused node read as read by this parse, up to
+  /// `pos`, so the blocks around it record it.
+  readThrough(pos: number) {
+    if (pos > this.readTo) this.readTo = pos
+  }
+
+  // Add a node this parse built to `parent`. A block records how far
+  // past its end the parse has read.
+  private addBuilt(parent: CompositeBlock, tree: Tree, from: number) {
+    let ahead = tree.type.is("Block") ? this.readTo - this.rangeMap.endToAbsolute(from + tree.length) : 0
+    parent.addChild(tree, from - parent.from, ahead)
   }
 
   /// Add a block element from a [leaf parser](#LeafBlockParser). This
@@ -1097,7 +1147,7 @@ export class BlockContext implements PartialParse {
   finishContext() {
     let cx = this.stack.pop()!
     let top = this.stack[this.stack.length - 1]
-    top.addChild(cx.toTree(this.parser.nodeSet), cx.from - top.from)
+    this.addBuilt(top, cx.toTree(this.parser.nodeSet), cx.from)
     this.block = top
   }
 
@@ -1133,8 +1183,7 @@ export class BlockContext implements PartialParse {
       let props: [NodeProp<any>, any][] = [[parsedBy, this.parser]]
       if (leaf.settled != null) props.push([settledLines, leaf.settled])
       if (looksUpMatched) props.push([looksUpMatchedProp, true])
-      // With the block's context hash, `addChild` keeps the tree as it is.
-      tree = new Tree(tree.type, tree.children, tree.positions, tree.length, [...this.block.hashProp, ...props])
+      tree = new Tree(tree.type, tree.children, tree.positions, tree.length, props)
       this.addNode(tree, leaf.start)
       return
     }
@@ -1204,8 +1253,7 @@ function injectGaps(
   movePastNext(tree.to + offset, false)
   let hash = children.find(ch => ch.prop(NodeProp.contextHash) != null)
   let hashProp: [NodeProp<any>, any][] | undefined = hash && [[NodeProp.contextHash, hash.prop(NodeProp.contextHash)]]
-  let makeTree: MakeTree = (children, positions, length) =>
-    new Tree(NodeType.none, children, positions, length, hashProp)
+  let makeTree = groupMaker(hashProp)
   if (isMixed(children)) ({children, positions} = groupRuns(children, positions, makeTree))
   return new Tree(tree.type, children, positions, (end ?? tree.to + offset) - start, tree.tree ? tree.tree.propValues : undefined)
     .balance({makeTree})
@@ -3023,49 +3071,6 @@ function injectMarks(elements: readonly Element[], marks: readonly Element[]): r
   return out
 }
 
-// A block's end depends on the line after it, and deciding that
-// line may peek one line further (a table's delimiter row). So a
-// block ending three lines before an edit keeps its end, and reuse
-// may stop at the line break that ends the third line back. Earlier
-// than that, only a blank line is known to end a block.
-//
-// Both searches read only the text inside the parse ranges, as the
-// parser joins it: a gap's line breaks are no lines to the parser.
-
-// Calls `f` on each character code of the parsed text in `from`..`to`,
-// last first, until it returns true. Returns that position, or -1.
-function scanBack(from: number, to: number, input: Input, rangeMap: RangeMap, f: (ch: number) => boolean) {
-  for (let part of rangeMap.partsBack(from, to)) {
-    for (let pos = part.to; pos > part.from;) {
-      let start = Math.max(part.from, pos - 256)
-      let chunk = input.read(start, pos)
-      for (let i = chunk.length - 1; i >= 0; i--) if (f(chunk.charCodeAt(i))) return start + i
-      pos = start
-    }
-  }
-  return -1
-}
-
-function lineBreakBack(from: number, to: number, input: Input, rangeMap: RangeMap) {
-  let breaks = 0
-  let found = scanBack(from, to, input, rangeMap, ch => ch == 10 && ++breaks == 3)
-  return found < 0 ? from : found
-}
-
-function findBlankLine(from: number, to: number, input: Input, rangeMap: RangeMap) {
-  let inBlank = false
-  let found = scanBack(from, to, input, rangeMap, ch => {
-    if (ch == 10) {
-      if (inBlank) return true
-      inBlank = true
-    } else if (!space(ch) && ch != 62 /* '>' */) {
-      inBlank = false
-    }
-    return false
-  })
-  return found < 0 ? from : found
-}
-
 // A paragraph's inline content is split into chunks of at least this
 // many characters once it holds four of them. Smaller chunks reparse
 // less around an edit and cost more nodes.
@@ -3078,10 +3083,6 @@ const ChunkSize = 2048, ChunkedFrom = 4 * ChunkSize, MinChunk = ChunkSize / 4
 // each inline parser's access to it turns polymorphic.
 const NoPart = 0x3fffffff
 
-// These are blocks that can span blank lines, and should thus only be
-// reused if their next sibling is also being reused.
-const NotLast = [Type.CodeBlock, Type.ListItem, Type.OrderedList, Type.BulletList]
-
 function isEmphasis(delim: InlineDelimiter) {
   return delim.type == EmphasisUnderscore || delim.type == EmphasisAsterisk
 }
@@ -3091,7 +3092,6 @@ class FragmentCursor {
   i = 0
   // Active fragment
   fragment: TreeFragment | null = null
-  fragmentEnd = -1
   // Cursor into the current fragment, if any. When `moveTo` returns
   // true, this points at the first block after `pos`.
   cursor: TreeCursor | null = null
@@ -3104,16 +3104,11 @@ class FragmentCursor {
   nextFragment() {
     this.fragment = this.i < this.fragments.length ? this.fragments[this.i++] : null
     this.cursor = null
-    this.fragmentEnd = -1
   }
 
   moveTo(pos: number, lineStart: number, rangeI: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
     if (!this.fragment || !this.coversLineBreakBefore(lineStart, rangeI)) return false
-    if (this.fragmentEnd < 0) this.fragmentEnd = this.openEnd()
-      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.rangeMap),
-                      this.fragment.to, this.input, this.rangeMap)
-      : this.fragment.to
 
     let c = this.cursor
     if (!c) {
@@ -3127,14 +3122,6 @@ class FragmentCursor {
       if (c.from >= rPos) return true
       if (!c.childAfter(rPos)) return false
     }
-  }
-
-  // A fragment that is closed but ends before this parse does ended
-  // with the text the last parse read, not with its own content: the
-  // blocks at its end may continue in the text after it.
-  openEnd() {
-    let frag = this.fragment!, {ranges} = this.rangeMap
-    return frag.openEnd || frag.to < ranges[ranges.length - 1].to
   }
 
   // The line break before the line must be shared, so that the line
@@ -3156,55 +3143,71 @@ class FragmentCursor {
     return tree && tree.prop(NodeProp.contextHash) == hash
   }
 
+  // How far the fragment kept the new text of a parse ending at `to`:
+  // up to the fragment's end or `to`, and one past `to` when a closed
+  // fragment ends there, so a read of the end of the text holds. A
+  // closed fragment that ends elsewhere ended where the last parse's
+  // text did, not where this one's does.
+  keptTo(to: number) {
+    let frag = this.fragment!
+    return frag.openEnd || frag.to != to ? Math.min(frag.to, to) : to + 1
+  }
+
   takeNodes(cx: BlockContext) {
-    let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.openEnd() ? 1 : 0)
+    let cur = this.cursor!, off = this.fragment!.offset, keptTo = this.keptTo(cx.to)
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
-    let prevEnd = end, prevI = blockI
+    // The furthest place to stop once another node is taken, and how
+    // far the nodes before each place read.
+    let itemEnd = end, itemI = blockI, read = 0, itemRead = 0, endRead = 0
     scan: for (;;) {
-      // Don't reuse anonymous nodes bigger than ¼ of the block before
-      // them, to avoid creating lopsided trees. The limit grows as nodes
-      // are taken, so a long run is taken in a few large groups.
-      let pos = cx.rangeMap.toRelative(cur.from - off)
-      if (cur.to - off > Math.min(fragEnd, cx.to) ||
-          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(cur.tree) < 0)) {
+      // A node holds when the fragment kept everything its parse read.
+      // A block from a tree without that record never holds. Don't
+      // reuse anonymous nodes bigger than ¼ of the block before them,
+      // to avoid creating lopsided trees. The limit grows as nodes are
+      // taken, so a long run is taken in a few large groups.
+      let pos = cx.rangeMap.toRelative(cur.from - off), tree = cur.tree
+      let nodeRead = (tree ? cur.to + readsAhead(tree) : cur.type.is("Block") ? Infinity : cur.to) - off
+      if (nodeRead > keptTo ||
+          cur.type.isAnonymous && tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(tree) < 0)) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
+      read = Math.max(read, nodeRead)
       if (cur.to - off <= cx.ranges[cx.rangeMap.rangeAt(cur.from - off)].to) { // Crosses no gap
-        cx.addNode(cur.tree!, pos)
+        cx.block.addChild(tree!, pos - cx.block.from)
       } else {
         // The placeholder spans the node's text without the gaps, so
         // the block holding it ends after it.
         let length = cx.rangeMap.toRelative(cur.to - off) - pos
         let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], length, cx.block.hashProp)
-        cx.reusePlaceholders.set(dummy, cur.tree!)
-        cx.addNode(dummy, pos)
+        cx.reusePlaceholders.set(dummy, tree!)
+        cx.block.addChild(dummy, pos - cx.block.from)
       }
-      // Taken content must always end in a block, because incremental
-      // parsing happens on block boundaries. Never stop directly
-      // after an indented code block, since those can continue after
-      // any number of blank lines. Only stop at a line break: a block
+      // Taken content must end in a block, because incremental parsing
+      // resumes at a block boundary, and at a line break: a block
       // inside a quote can end at the `>` of a `> ` line, and resuming
       // there would read the rest of that line as an empty line. A
       // range end is not a line break, since the line continues in the
-      // next range. A group of nodes follows the rule for the block
-      // it ends with, so a run of list items is taken whole. A stop
-      // must lie past the line, so a fragment whose offset is wrong
-      // can't move the parse backwards.
+      // next range. A list item's end becomes a place to stop only
+      // once the node after it is taken: resuming after a list's last
+      // item would leave the list with no open item, which a fresh
+      // parse never does, while resuming at the next item's line is
+      // what a fresh parse does when it reads that line. A stop must
+      // lie past the line, so a fragment whose offset is wrong can't
+      // move the parse backwards.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
-        let blockEnd = cur.to - off, last = cur.type.isAnonymous ? lastBlockType(cur.tree!) : cur.type.id
+        let blockEnd = cur.to - off
         let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
           this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
-        if (NotLast.indexOf(last) < 0 && atLineEnd) {
-          end = prevEnd = blockEnd
-          blockI = prevI = cx.block.children.length
-        } else {
-          end = prevEnd
-          blockI = prevI
-          if (last == Type.ListItem && atLineEnd) {
-            prevEnd = blockEnd
-            prevI = cx.block.children.length
-          }
+        let endsItem = (cur.type.isAnonymous ? lastBlockType(tree!) : cur.type.id) == Type.ListItem
+        end = itemEnd
+        blockI = itemI
+        endRead = itemRead
+        if (atLineEnd) {
+          itemEnd = blockEnd
+          itemI = cx.block.children.length
+          itemRead = read
+          if (!endsItem) { end = itemEnd; blockI = itemI; endRead = itemRead }
         }
       }
       for (;;) {
@@ -3216,6 +3219,7 @@ class FragmentCursor {
       cx.block.children.pop()
       cx.block.positions.pop()
     }
+    cx.readThrough(endRead)
     return end - start
   }
 }

@@ -46,7 +46,7 @@ A key in a long top-level paragraph reparses only the text around it. The paragr
 
 A paragraph in a quote takes linear time in its quote marks. Inserting each mark shifted the inline nodes after it, and a node holding many marks was copied once for each.
 
-Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
+Reuse every block whose parse read no text an edit changed. Each block records how far past its end its parse read, in `NodeProp.lookAhead`, and a group of nodes records the furthest any of its children read. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
 
 ## 1.8.3 (2026-11-30)
 

@@ -1,4 +1,4 @@
-import {Tree, TreeFragment, IterMode} from "@lezer/common"
+import {Tree, TreeFragment, IterMode, NodeProp} from "@lezer/common"
 import ist from "ist"
 import {parser, GFM, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
@@ -641,6 +641,75 @@ function foo() {
       }
     }
   }).timeout(30000)
+
+  it("records in each node at least what its children read past it", () => {
+    let readEnd = (tree: Tree, pos: number) => pos + tree.length + (tree.prop(NodeProp.lookAhead) || 0)
+    let check = (tree: Tree, pos: number, doc: string) => {
+      let end = readEnd(tree, pos)
+      tree.children.forEach((child, i) => {
+        if (!(child instanceof Tree)) return
+        let at = pos + tree.positions[i]
+        if (tree.type.id && readEnd(child, at) > end)
+          throw new Error(`${child.type.name || "group"} at ${at} reads past ${tree.type.name || "group"} at ${pos} in ${JSON.stringify(doc)}`)
+        check(child, at, doc)
+      })
+    }
+    let p = parser.configure(GFM), doc = "1. a\n   > b c\n| a | b |\n|-|-|\n\n- x\n\n  y\n"
+    let tree = p.parse(doc)
+    for (let at = 0; at < doc.length; at++) {
+      let next = doc.slice(0, at) + "z" + doc.slice(at)
+      let inc = p.parse(next, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+      for (let i = 0; i < inc.children.length; i++) check(inc.children[i] as Tree, inc.positions[i], next)
+    }
+  })
+
+  it("reuses every block whose reads end before an edit", () => {
+    let doc = "", starts: number[] = []
+    for (let i = 0; i < 100; i++) { starts.push(doc.length); doc += `paragraph ${i}\n\n` }
+    let tree = parser.parse(doc), old = new Set<Tree>()
+    for (let ch = tree.topNode.firstChild; ch; ch = ch.nextSibling) old.add(ch.tree!)
+    let at = starts[50] + 4
+    let doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, parser.parse(doc2))
+    let reused: number[] = []
+    for (let ch = tree2.topNode.firstChild, i = 0; ch; ch = ch.nextSibling, i++) if (old.has(ch.tree!)) reused.push(i)
+    // Paragraph 49 read only its line and the blank line after it.
+    ist(reused.slice(0, 50).join(), Array.from({length: 50}, (_, i) => i).join())
+    ist(reused.indexOf(50), -1)
+  })
+
+  for (let [name, doc, edit] of [
+    ["an indented code block", "a\n\n    code\n\n\nafter\n", "    "],
+    ["a list item", "- a\n\n  b\n\n\nafter\n", "  "],
+    ["a fenced code block", "```\ncode\n\nafter\n", "```\n"],
+    ["a quote", "> q\nlazy\n\nafter\n", "> "],
+    ["an HTML block", "<div>\nx\n\nafter\n", "</div>"],
+  ] as const) it(`reparses ${name} when an edit changes a line it read past its end`, () => {
+    let at = doc.indexOf("after"), doc2 = doc.slice(0, at) + edit + doc.slice(at)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                              [{fromA: at, toA: at, fromB: at, toB: at + edit.length}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("reparses a block that ends a group when an edit changes the line it read past the group", () => {
+    let units = ["para\n\n", "    code\n\n", "- item\n\n", "> quote\n\n", "```\nfence\n```\n\n", "<div>\nhtml\n\n"]
+    let doc = ""
+    for (let i = 0; i < 40; i++) doc += units[i % units.length]
+    let tree = parser.parse(doc)
+    ist(tree.children.some(ch => ch instanceof Tree && ch.type.isAnonymous))
+    for (let at = doc.indexOf("> quote\n\n"); at >= 0; at = doc.indexOf("> quote\n\n", at + 1)) {
+      let blank = at + 8, doc2 = doc.slice(0, blank) + "x\n" + doc.slice(blank)
+      let fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: blank, toA: blank, fromB: blank, toB: blank + 2}])
+      compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    }
+  })
+
+  it("never resumes inside a list after its last item", () => {
+    let doc = ">-\n> - \t\n>", doc2 = ">\t-\n> - \t\n>"
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: 1, toA: 1, fromB: 1, toB: 2}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
 
   it("finds the line break before a line that starts after an empty range", () => {
     let doc = "  >\t   >", doc2 = "\n\t   >"
