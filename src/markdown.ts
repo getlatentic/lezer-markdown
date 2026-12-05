@@ -2309,11 +2309,13 @@ class FragmentCursor {
       // there would read the rest of that line as an empty line. A
       // range end is not a line break, since the line continues in the
       // next range. A group of nodes follows the rule for the block
-      // it ends with, so a run of list items is taken whole.
+      // it ends with, so a run of list items is taken whole. A stop
+      // must lie past the line, so a fragment whose offset is wrong
+      // can't move the parse backwards.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
         let blockEnd = cur.to - off, last = cur.type.isAnonymous ? lastBlockType(cur.tree!) : cur.type.id
-        let atLineEnd = blockEnd >= cx.to ||
-          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd)
+        let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
+          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
         if (NotLast.indexOf(last) < 0 && atLineEnd) {
           end = prevEnd = blockEnd
           blockI = prevI = cx.block.children.length

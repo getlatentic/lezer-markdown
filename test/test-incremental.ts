@@ -632,6 +632,13 @@ function foo() {
     ist(parser.parse(">\t e").toString(), "Document(Blockquote(QuoteMark,Paragraph))")
   })
 
+  it("finishes when a fragment's offset points the wrong way", () => {
+    let doc = ">\t>  \t- \t\n1.\t*>\n \n\n> -     \n \t\t-\t\n ```) \t\t- i", ranges = [{from: 14, to: 16}, {from: 43, to: 45}]
+    let tree = parser.parse(doc, [], ranges)
+    let parse = parser.startParse(doc, [new TreeFragment(14, 14 + tree.length, tree, 14)], ranges), steps = 0
+    while (!parse.advance()) if (++steps > 1000) throw new Error("No progress at " + parse.parsedPos)
+  })
+
   it("parses overlapping and unordered ranges as their union", () => {
     let doc = "```\n\nx\n\n# h\n", union = [{from: 0, to: 6}, {from: 7, to: doc.length}]
     for (let ranges of [[{from: 0, to: 6}, {from: 0, to: 6}, {from: 7, to: doc.length}],
