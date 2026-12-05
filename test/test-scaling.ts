@@ -97,6 +97,19 @@ describe("Lines inside nested containers", () => {
   }, 64, 192))
 })
 
+// Each item is indented two columns past the one above it, with tabs,
+// so the base of most items falls inside a tab.
+describe("Lines inside nested containers indented by tabs", () => {
+  it("take time in the characters they cover", () => linear(copies => {
+    let depth = Math.round(Math.sqrt(copies * 64)), text = "1. a\n"
+    for (let i = 0; i < depth; i++) {
+      let column = 3 + 2 * i
+      text += "\t".repeat(column >> 2) + " ".repeat(column & 3) + "- a\n"
+    }
+    return text
+  }, 64, 80))
+})
+
 describe("A key in a long list", () => {
   // Tree-cursor steps the parser takes to reuse the list around a key in
   // the middle of an `items`-item list.

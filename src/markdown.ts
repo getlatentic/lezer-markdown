@@ -244,6 +244,9 @@ export class Line {
 
   /// Find the position corresponding to the given column.
   findColumn(goal: number) {
+    // The base is the first position at or past column `baseIndent`,
+    // so it is also the first one at or past any column up to its own.
+    if (this.baseIndent <= goal && goal <= this.baseColumn) return this.basePos
     // Start from the furthest position whose known column is at most
     // the goal, so nested containers cost the characters they cover,
     // not the whole prefix each time.
