@@ -15,6 +15,8 @@
   "devDependencies": {
     "@lezer/html": "^1.0.0",
     "@marijn/buildtool": "^0.1.6",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.7",
     "builddocs": "^1.0.0",
     "getdocs-ts": "^0.1.0",
     "ist": "^1.1.1",
@@ -36,7 +38,7 @@
   "scripts": {
     "watch": "node build.js --watch",
     "prepare": "node build.js",
-    "typecheck": "tsc --noEmit -p .",
+    "typecheck": "tsc --noEmit -p . && tsc -p test",
     "test": "mocha",
     "build-readme": "node bin/build-readme.cjs",
     "bench": "node build.js && pnpm --dir bench/upstream install --silent && node bench/bench.mjs"
