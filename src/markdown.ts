@@ -1926,18 +1926,19 @@ const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]
 const AutolinkStop = /[\s>]/g
 
 // The runs of backticks in `text` from a run start on, indexed as far
-// as the questions asked so far need: each run's start mapped to the
-// start of the next run of the same length, or -1 while none is known.
+// as the questions asked so far need. Each run indexed records the
+// index of the next run of the same length, or -1 while none is known.
 class BacktickRuns {
-  private next = new Map<number, number>()
-  private lastOfSize = new Map<number, number>()
-
-  // Where indexing started, and where it continues: the end of the
-  // last run indexed, or the first run's start.
-  private first: number
+  private starts: number[] = []
+  private nextSame: number[] = []
+  // For each run length, the index of the last run of that length.
+  private lastOfSize: number[] = []
+  // The run the last question was about.
+  private cursor = 0
+  // The end of the last run indexed, or the first run's start.
   private scanned: number
 
-  constructor(readonly text: string, start: number) { this.first = this.scanned = start }
+  constructor(readonly text: string, start: number) { this.scanned = start }
 
   // Index the next run, returning false at the end of the text.
   private indexRun() {
@@ -1945,26 +1946,35 @@ class BacktickRuns {
     if (start < 0) { this.scanned = text.length; return false }
     let pos = start
     while (text.charCodeAt(pos) == 96 /* '`' */) pos++
-    let prev = this.lastOfSize.get(pos - start)
-    if (prev != null) this.next.set(prev, start)
-    this.next.set(start, -1)
-    this.lastOfSize.set(pos - start, start)
+    let index = this.starts.length, prev = this.lastOfSize[pos - start]
+    if (prev != null) this.nextSame[prev] = index
+    this.starts.push(start)
+    this.nextSame.push(-1)
+    this.lastOfSize[pos - start] = index
     this.scanned = pos
     return true
   }
 
   // The start of the next run as long as the run at `start`, or -1.
   closeOf(start: number) {
-    // The parser asks from left to right; anything else starts over.
-    if (start < this.first) {
-      this.next.clear()
-      this.lastOfSize.clear()
-      this.first = this.scanned = start
+    let {starts} = this
+    // The parser asks from left to right; asking about a run before the
+    // indexed ones starts over.
+    if (start < (starts.length ? starts[0] : this.scanned)) {
+      this.starts = starts = []
+      this.nextSame = []
+      this.lastOfSize = []
+      this.cursor = 0
+      this.scanned = start
     }
     while (this.scanned <= start && this.indexRun()) {}
-    while (this.next.get(start) == -1 && this.indexRun()) {}
-    let close = this.next.get(start)
-    return close == null ? -1 : close
+    let i = this.cursor
+    if (i >= starts.length || starts[i] > start) i = 0
+    while (starts[i] < start) i++
+    this.cursor = i
+    while (this.nextSame[i] < 0 && this.indexRun()) {}
+    let next = this.nextSame[i]
+    return next < 0 ? -1 : starts[next]
   }
 }
 
@@ -2492,9 +2502,8 @@ export class InlineContext {
     return found
   }
 
-  // Backtick runs indexed so far: each run's start mapped to the start
-  // of the next run of its length, or -1 while none is known. The index
-  // grows from the first run asked about, only as far as a search needs.
+  // Backtick runs indexed so far. The index grows from the first run
+  // asked about, only as far as a search needs.
   private backtickRuns: BacktickRuns | null = null
 
   /// @internal
