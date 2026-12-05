@@ -151,6 +151,10 @@ export class LeafBlock {
 export class Line {
   /// The line's full text.
   text = ""
+  // Where the last thematic break check on this line, for the marker
+  // `ruleMark`, found a character that rules a break out, or -1.
+  private ruleMark = -1
+  private noRuleAt = -1
   /// The base indent provided by the composite contexts (that have
   /// been handled so far).
   baseIndent = 0
@@ -192,8 +196,24 @@ export class Line {
   skipSpace(from: number) { return skipSpace(this.text, from) }
 
   /// @internal
+  /// Whether an earlier check on this line found a character after the
+  /// current position that rules out a thematic break of the current
+  /// marker. Nested list markers check the rest of the line once each,
+  /// and this keeps that from taking quadratic time.
+  ruledOut() { return this.ruleMark == this.next && this.noRuleAt > this.pos }
+
+  /// @internal
+  /// Record that the character at `pos` rules out a thematic break of
+  /// the current marker from here.
+  ruleOut(pos: number) {
+    this.ruleMark = this.next
+    this.noRuleAt = pos
+  }
+
+  /// @internal
   reset(text: string) {
     this.text = text
+    this.ruleMark = this.noRuleAt = -1
     this.baseIndent = this.basePos = this.baseColumn = this.pos = this.indent = 0
     this.forwardInner()
     this.depth = 1
@@ -338,11 +358,12 @@ function skipQuoteMark(line: Line) {
 
 function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean) {
   if (line.next != 42 && line.next != 45 && line.next != 95 /* '_-*' */) return -1
+  if (line.ruledOut()) return -1
   let count = 1
   for (let pos = line.pos + 1; pos < line.text.length; pos++) {
     let ch = line.text.charCodeAt(pos)
     if (ch == line.next) count++
-    else if (!space(ch)) return -1
+    else if (!space(ch)) { line.ruleOut(pos); return -1 }
   }
   // Setext headers take precedence
   if (breaking && line.next == 45 && isSetextUnderline(line) > -1 && line.depth == cx.stack.length &&

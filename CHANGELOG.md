@@ -30,7 +30,7 @@ Inline parsing takes linear time in the number of links, autolinks, unclosed lin
 
 A run of spaces takes linear time. The hard break check scanned the rest of the run from each space in it.
 
-Containers take time in the characters they cover: those opened on one line, such as `> - > - …`, and the markup a line inside deeply nested list items skips, with spaces or tabs. Each container counted columns from the start of the line.
+Containers take time in the characters they cover: those opened on one line, such as `> - > - …` or `- - - …`, and the markup a line inside deeply nested list items skips, with spaces or tabs. Each container counted columns from the start of the line, and each list marker checked the rest of its line for a thematic break.
 
 The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, in the number of URLs ending in `;`, in the number of URL starts inside a domain rejected for an underscore, and in the number of URLs inside an open `[`, whatever follows them.
 

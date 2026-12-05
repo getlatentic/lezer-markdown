@@ -85,6 +85,8 @@ describe("GFM autolinks in one long paragraph", () => {
 describe("Containers opened on one line", () => {
   it("takes linear time in the number of quotes and list items", () => linear(copies => "> - ".repeat(copies / 4), 8, 32))
   it("takes linear time in the number of quotes and indented list items", () => linear(copies => ">  -  ".repeat(copies / 4), 8, 32))
+  it("takes linear time in the number of list items", () => linear(copies => "- ".repeat(copies / 2) + "a", 8, 32))
+  it("takes linear time in the number of list items opened with tabs", () => linear(copies => "-\t".repeat(copies / 2) + "a", 8, 32))
 })
 
 // Line i of the ladder is a list item nested i levels deep, so each line
