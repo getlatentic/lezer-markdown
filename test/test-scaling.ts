@@ -109,7 +109,7 @@ describe("Lines inside nested containers indented by tabs", () => {
       text += "\t".repeat(column >> 2) + " ".repeat(column & 3) + "- a\n"
     }
     return text
-  }, 64, 80))
+  }, 64, 192))
 })
 
 describe("A key in a long list", () => {
