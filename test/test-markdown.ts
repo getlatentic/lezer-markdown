@@ -3724,6 +3724,25 @@ _bar_
     if (!/^Document\((Bullet|Ordered)List\(ListItem\(ListMark\)\),Paragraph\)$/.test(tree)) throw new Error("Unexpected tree: " + tree)
   })
 
+  // A list may not start empty, or ordered past 1, on a line that would
+  // continue a paragraph. A sibling item leaves the previous item behind,
+  // so it may be either.
+  for (let [doc, want] of [
+    ["- x\n  *", "Document(BulletList(ListItem(ListMark,Paragraph)))"],
+    ["1. x\n   1.", "Document(OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["1. x\n   2) y", "Document(OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["- a\n1.", "Document(BulletList(ListItem(ListMark,Paragraph)),OrderedList(ListItem(ListMark)))"],
+    ["1. a\n*", "Document(OrderedList(ListItem(ListMark,Paragraph)),BulletList(ListItem(ListMark)))"],
+    ["- a\n-", "Document(BulletList(ListItem(ListMark,Paragraph),ListItem(ListMark)))"],
+    ["1. a\n2.", "Document(OrderedList(ListItem(ListMark,Paragraph),ListItem(ListMark)))"],
+    ["- a\n  - b\n  -", "Document(BulletList(ListItem(ListMark,Paragraph,BulletList(ListItem(ListMark,Paragraph),ListItem(ListMark)))))"],
+    ["a\n-", "Document(SetextHeading2(HeaderMark))"],
+    ["a\n2. b", "Document(Paragraph)"],
+  ]) it(`starts a list after a paragraph only where CommonMark allows in ${JSON.stringify(doc)}`, () => {
+    let tree = parser.parse(doc).toString()
+    if (tree != want) throw new Error("Unexpected tree: " + tree)
+  })
+
   // Each line of an indented code block needs four columns past its own
   // containers' indentation, which can differ from the first line's.
   test("Ends indented code by each line's own quote indentation", `
