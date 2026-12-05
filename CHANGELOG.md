@@ -26,6 +26,8 @@ Parse ranges that overlap or come out of order as their union. The parser read t
 
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
 
+Keep a node an inline parser adds as a prebuilt tree (`cx.elt(tree, at)`). 1.8.3 dropped it from the paragraph and from any emphasis around it.
+
 ### Performance
 
 Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans, unopened emphasis closers and emphasis markers that are only partly used in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.

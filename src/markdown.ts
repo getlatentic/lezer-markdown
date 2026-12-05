@@ -512,7 +512,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     if (fenceEnd < 0) return false
     let from = cx.lineStart + line.pos, ch = line.next, len = fenceEnd - line.pos
     let infoFrom = line.skipSpace(fenceEnd), infoTo = skipSpaceBack(line.text, line.text.length, infoFrom)
-    let marks: (Element | TreeElement)[] = [elt(Type.CodeMark, from, from + len)]
+    let marks: Element[] = [elt(Type.CodeMark, from, from + len)]
     if (infoFrom < infoTo)
       marks.push(elt(Type.CodeInfo, cx.lineStart + infoFrom, cx.lineStart + infoTo))
 
@@ -1478,7 +1478,7 @@ class Buffer {
     return this
   }
 
-  writeElements(elts: readonly (Element | TreeElement)[], offset = 0) {
+  writeElements(elts: readonly Element[], offset = 0) {
     for (let e of elts) e.writeTo(this, offset)
     return this
   }
@@ -1506,7 +1506,7 @@ export class Element {
     /// The end of the node.
     readonly to: number,
     /// The node's child nodes @internal
-    readonly children: readonly (Element | TreeElement)[] = none
+    readonly children: readonly Element[] = none
   ) {}
 
   /// @internal
@@ -1522,14 +1522,11 @@ export class Element {
   }
 }
 
-class TreeElement {
-  constructor(readonly tree: Tree, readonly from: number) {}
-
-  get to() { return this.from + this.tree.length }
-
-  get type() { return this.tree.type.id }
-
-  get children() { return none }
+// A node built beforehand, which writing adds as it is.
+class TreeElement extends Element {
+  constructor(readonly tree: Tree, from: number) {
+    super(tree.type.id, from, from + tree.length)
+  }
 
   writeTo(buf: Buffer, offset: number) {
     buf.nodes.push(this.tree)
@@ -1539,7 +1536,7 @@ class TreeElement {
   toTree(): Tree { return this.tree }
 }
 
-function elt(type: Type, from: number, to: number, children?: readonly (Element | TreeElement)[]) {
+function elt(type: Type, from: number, to: number, children?: readonly Element[]) {
   return new Element(type, from, to, children)
 }
 
@@ -2163,7 +2160,7 @@ export class InlineContext {
   static emphasisUnderscore = EmphasisUnderscore
 }
 
-function injectMarks(elements: readonly (Element | TreeElement)[], marks: Element[]) {
+function injectMarks(elements: readonly Element[], marks: Element[]) {
   if (!marks.length) return elements
   if (!elements.length) return marks
   let elts = elements.slice(), eI = 0
@@ -2171,7 +2168,7 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
     while (eI < elts.length && elts[eI].to < mark.to) eI++
     if (eI < elts.length && elts[eI].from < mark.from) {
       let e = elts[eI]
-      if (e instanceof Element)
+      if (!(e instanceof TreeElement))
         elts[eI] = new Element(e.type, e.from, e.to, injectMarks(e.children, [mark]))
     } else {
       elts.splice(eI++, 0, mark)

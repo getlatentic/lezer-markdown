@@ -1,4 +1,6 @@
-import {parser as cmParser, GFM, Subscript, Superscript, Emoji} from "../dist/index.js"
+import {parser as cmParser, GFM, Subscript, Superscript, Emoji, MarkdownConfig} from "../dist/index.js"
+import {Tree} from "@lezer/common"
+import ist from "ist"
 import {compareTree} from "./compare-tree.js"
 import {SpecParser} from "./spec.js"
 
@@ -295,4 +297,28 @@ describe("Extension", () => {
 
   test("Autolink (bare path slash)", `
 {P:{URL:www.a.co/}}`)
+})
+
+// An inline parser may add a tree built beforehand, as `cx.elt(tree, at)`
+// makes one.
+describe("Inline tree elements", () => {
+  let mention: MarkdownConfig = {
+    defineNodes: ["Mention"],
+    parseInline: [{name: "Mention", parse(cx, next, pos) {
+      if (next != 64 /* '@' */ || cx.char(pos + 1) != 64) return -1
+      let type = cx.parser.nodeSet.types.find(t => t.name == "Mention")!
+      return cx.addElement(cx.elt(new Tree(type, [], [], 2), pos))
+    }}]
+  }
+  let p = cmParser.configure(mention)
+
+  it("are kept in a paragraph", () => {
+    ist(p.parse("a @@ b").resolveInner(3, 1).name, "Mention")
+  })
+
+  it("are kept inside emphasis", () => {
+    let node = p.parse("*a @@ b*").resolveInner(4, 1)
+    ist(node.name, "Mention")
+    ist(node.parent!.name, "Emphasis")
+  })
 })
