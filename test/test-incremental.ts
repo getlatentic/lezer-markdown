@@ -693,6 +693,35 @@ function foo() {
     compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
   })
 
+  it("doesn't resume directly after an indented code block that took in blank quote lines", () => {
+    let doc = ">- a\n>\n>       code\n>\n", at = 3, doc2 = doc.slice(0, at) + "b" + doc.slice(at)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("doesn't reuse nodes past the end of the parse's last range", () => {
+    let doc = "p\n\nq\n", ranges = [{from: 0, to: 2}]
+    compareTree(parser.parse(doc, TreeFragment.addTree(parser.parse(doc)), ranges), parser.parse(doc, [], ranges))
+  })
+
+  it("reuses no block from a tree that doesn't record its reads", () => {
+    let strip = (tree: Tree): Tree => new Tree(tree.type, tree.children.map(ch => ch instanceof Tree ? strip(ch) : ch), tree.positions,
+                                               tree.length, tree.propValues.filter(([prop]) => prop != (NodeProp.lookAhead as any).id))
+    let doc = "a paragraph\n\n".repeat(50), at = doc.length - 3, doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+    let reused = (old: Tree) => {
+      let seen = new Set<Tree>(), count = 0
+      for (let cur = old.cursor(); cur.next();) if (cur.tree) seen.add(cur.tree)
+      let tree = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(old), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+      compareTree(tree, parser.parse(doc2))
+      for (let cur = tree.cursor(); cur.next();) if (cur.tree && seen.has(cur.tree)) count++
+      return count
+    }
+    let stripped = strip(parser.parse(doc))
+    ist(stripped.topNode.firstChild!.tree!.prop(NodeProp.lookAhead), undefined)
+    ist(reused(parser.parse(doc)), 0, ">")
+    ist(reused(stripped), 0)
+  })
+
   it("reparses when reuse starts at a group that begins with the paragraph after a definition", () => {
     let doc = ""
     for (let i = 0; i < 300; i++) doc += `[a${i}]: b\n    c\n\n`

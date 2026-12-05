@@ -3231,7 +3231,7 @@ class FragmentCursor {
       // to avoid creating lopsided trees. The limit grows as nodes are
       // taken, so a long run is taken in a few large groups.
       let pos = cx.rangeMap.toRelative(cur.from - off), tree = cur.tree
-      let nodeRead = (tree ? cur.to + readsAhead(tree) : cur.type.is("Block") ? Infinity : cur.to) - off
+      let nodeRead = (isBlockOrGroup(cur.type) ? cur.to + (tree && readsAhead(tree) || Infinity) : cur.to) - off
       let rest = !!tree && continuesParagraph(tree)
       if (nodeRead > keptTo || rest && cx.block.children.length == firstI ||
           cur.type.isAnonymous && tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(tree) < 0)) {
@@ -3262,9 +3262,13 @@ class FragmentCursor {
       // definition's end is a place to stop in the same way, unless the
       // node after it holds the rest of its paragraph, which a parse
       // resuming there would read as the start of a block. Reuse can't
-      // start at such a node either. A stop must lie past the line, so a
-      // fragment whose offset is wrong can't move the parse backwards.
-      if (cur.type.isAnonymous || cur.type.is("Block")) {
+      // start at such a node either. An indented code block's end is
+      // never a place to stop: its parse takes in the blank lines after
+      // it and hands their container marks to the line that ends it, so
+      // a parse resuming there would put those marks in the innermost
+      // open block. A stop must lie past the line, so a fragment whose
+      // offset is wrong can't move the parse backwards.
+      if (isBlockOrGroup(cur.type)) {
         let blockEnd = cur.to - off
         let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
           this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
@@ -3275,7 +3279,7 @@ class FragmentCursor {
           blockI = itemI
           endRead = itemRead
         }
-        if (atLineEnd) {
+        if (atLineEnd && last != Type.CodeBlock) {
           itemEnd = blockEnd
           itemI = cx.block.children.length
           itemRead = read
@@ -3294,6 +3298,12 @@ class FragmentCursor {
     cx.readThrough(endRead)
     return end - start
   }
+}
+
+// Blocks, and the groups balancing puts them in, record how far their
+// parse read past their end.
+function isBlockOrGroup(type: NodeType) {
+  return type.isAnonymous || type.is("Block")
 }
 
 // The type of the block a group of nodes ends with, or -1 when it
