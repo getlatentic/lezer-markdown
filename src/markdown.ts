@@ -60,6 +60,17 @@ function readsAhead(node: Tree | TreeBuffer) {
   return node instanceof Tree ? node.prop(NodeProp.lookAhead) || 0 : 0
 }
 
+// Marks a block holding the rest of a paragraph a link reference
+// definition was taken from. Its start depends on the definition
+// before it, which is outside what its parse read.
+const restOfParagraph = new NodeProp<boolean>({perNode: true})
+
+// Whether a block, or the first block in a group, continues a paragraph.
+function continuesParagraph(tree: Tree) {
+  while (tree.type.isAnonymous && tree.children[0] instanceof Tree) tree = tree.children[0]
+  return !!tree.prop(restOfParagraph)
+}
+
 // Build groups with the given context hash. A group records the
 // furthest any of its children read past the group's end, so reuse can
 // take it whole.
@@ -171,6 +182,10 @@ export class LeafBlock {
   /// @internal
   /// The old version of the block, once looked up.
   old: OldParagraph | null | undefined = undefined
+  /// @internal
+  /// Whether the block holds the rest of a paragraph after a link
+  /// reference definition.
+  rest = false
 
   /// @internal
   constructor(
@@ -921,18 +936,29 @@ export class BlockContext implements PartialParse {
     if (line.pos == line.text.length)
       return this.nextLine() ? null : this.finish()
 
+    let leaf = this.leafLines(this.startLeaf(false))
+    if (leaf) this.finishLeaf(leaf)
+    return null
+  }
+
+  // Start a leaf block at the current line's content.
+  private startLeaf(rest: boolean) {
+    let {line} = this
     let leaf = new LeafBlock(this.lineStart + line.pos, line.text.slice(line.pos))
+    leaf.rest = rest
     for (let parse of this.parser.leafBlockParsers) if (parse) {
       let parser = parse!(this, leaf)
       if (parser) leaf.parsers.push(parser!)
     }
-    if (this.leafLines(leaf)) this.finishLeaf(leaf)
-    return null
+    return leaf
   }
 
-  // Add the leaf's further lines. Returns false when a leaf parser
-  // finished the block.
-  private leafLines(leaf: LeafBlock) {
+  // Add the leaf's further lines. Returns the leaf the lines end in, or
+  // null when a leaf parser finished the block. A line that ends a link
+  // reference definition starts a leaf holding the rest of the
+  // paragraph the definition was taken from, so it is read as
+  // paragraph text, not as the start of a block.
+  private leafLines(leaf: LeafBlock): LeafBlock | null {
     let {line} = this, skip = this.parser.linesLocal && this.stack.length == 1 && this.ranges.length == 1
     lines: while (this.nextLine()) {
       if (line.pos == line.text.length) break
@@ -940,11 +966,19 @@ export class BlockContext implements PartialParse {
       if (line.indent < line.baseIndent + 4) {
         for (let stop of this.parser.endLeafBlock) if (stop(this, line, leaf)) break lines
       }
-      for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) return false
+      for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) {
+        if (!(parser instanceof LinkReferenceParser)) return null
+        // Under definitions alone, a `---` line underlines no heading,
+        // so it is a thematic break, which interrupts a paragraph.
+        if (line.indent < line.baseIndent + 4 && isHorizontalRule(line, this, false) >= 0) return null
+        for (let m of line.markers) this.addNode(m.type, m.from, m.to)
+        leaf = this.startLeaf(true)
+        continue lines
+      }
       leaf.content += "\n" + line.scrub()
       for (let m of line.markers) leaf.marks.push(m)
     }
-    return true
+    return leaf
   }
 
   // In a top-level paragraph, take the current line and the ones after
@@ -1161,9 +1195,17 @@ export class BlockContext implements PartialParse {
   /// makes sure any extra composite block markup (such as blockquote
   /// markers) inside the block are also added to the syntax tree.
   addLeafElement(leaf: LeafBlock, elt: Element) {
-    this.addNode(this.buffer
+    this.addLeaf(leaf, this.buffer
       .writeElements(injectMarks(elt.children, leaf.marks), -elt.from)
       .finish(elt.type, elt.to - elt.from), elt.from)
+  }
+
+  // Add a tree built from a leaf, with `props` and the mark of the rest
+  // of a paragraph.
+  private addLeaf(leaf: LeafBlock, tree: Tree, from: number, props: [NodeProp<any>, any][] = []) {
+    if (leaf.rest) props.push([restOfParagraph, true])
+    if (props.length) tree = new Tree(tree.type, tree.children, tree.positions, tree.length, props)
+    this.addNode(tree, from)
   }
 
   /// @internal
@@ -1202,16 +1244,15 @@ export class BlockContext implements PartialParse {
       let old = leaf.old !== undefined ? leaf.old : this.fragments &&
         OldParagraph.find(this.fragments.fragments, leaf.start, end, this.parser, Type.Paragraph, Type.Document)
       let {trees, looksUpMatched} = this.parser.parseInlineChunks(leaf.content, leaf.start, old ? old.chunks(leaf.start, end) : null)
-      let tree = new Buffer(this.parser.nodeSet).writeElements(trees, -leaf.start).finish(Type.Paragraph, leaf.content.length)
       let props: [NodeProp<any>, any][] = [[parsedBy, this.parser]]
       if (leaf.settled != null) props.push([settledLines, leaf.settled])
       if (looksUpMatched) props.push([looksUpMatchedProp, true])
-      tree = new Tree(tree.type, tree.children, tree.positions, tree.length, props)
-      this.addNode(tree, leaf.start)
+      this.addLeaf(leaf, new Buffer(this.parser.nodeSet).writeElements(trees, -leaf.start)
+        .finish(Type.Paragraph, leaf.content.length), leaf.start, props)
       return
     }
     let inline = injectMarks(this.parser.parseInline(leaf.content, leaf.start), leaf.marks)
-    this.addNode(this.buffer
+    this.addLeaf(leaf, this.buffer
       .writeElements(inline, -leaf.start)
       .finish(Type.Paragraph, leaf.content.length), leaf.start)
   }
@@ -3182,7 +3223,7 @@ class FragmentCursor {
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
     // The furthest place to stop once another node is taken, and how
     // far the nodes before each place read.
-    let itemEnd = end, itemI = blockI, read = 0, itemRead = 0, endRead = 0
+    let itemEnd = end, itemI = blockI, read = 0, itemRead = 0, endRead = 0, firstI = blockI
     scan: for (;;) {
       // A node holds when the fragment kept everything its parse read.
       // A block from a tree without that record never holds. Don't
@@ -3191,7 +3232,8 @@ class FragmentCursor {
       // taken, so a long run is taken in a few large groups.
       let pos = cx.rangeMap.toRelative(cur.from - off), tree = cur.tree
       let nodeRead = (tree ? cur.to + readsAhead(tree) : cur.type.is("Block") ? Infinity : cur.to) - off
-      if (nodeRead > keptTo ||
+      let rest = !!tree && continuesParagraph(tree)
+      if (nodeRead > keptTo || rest && cx.block.children.length == firstI ||
           cur.type.isAnonymous && tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(tree) < 0)) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
@@ -3216,17 +3258,23 @@ class FragmentCursor {
       // once the node after it is taken: resuming after a list's last
       // item would leave the list with no open item, which a fresh
       // parse never does, while resuming at the next item's line is
-      // what a fresh parse does when it reads that line. A stop must
-      // lie past the line, so a fragment whose offset is wrong can't
-      // move the parse backwards.
+      // what a fresh parse does when it reads that line. A link reference
+      // definition's end is a place to stop in the same way, unless the
+      // node after it holds the rest of its paragraph, which a parse
+      // resuming there would read as the start of a block. Reuse can't
+      // start at such a node either. A stop must lie past the line, so a
+      // fragment whose offset is wrong can't move the parse backwards.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
         let blockEnd = cur.to - off
         let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
           this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
-        let endsItem = (cur.type.isAnonymous ? lastBlockType(tree!) : cur.type.id) == Type.ListItem
-        end = itemEnd
-        blockI = itemI
-        endRead = itemRead
+        let last = cur.type.isAnonymous ? lastBlockType(tree!) : cur.type.id
+        let endsItem = last == Type.ListItem || last == Type.LinkReference
+        if (!rest) {
+          end = itemEnd
+          blockI = itemI
+          endRead = itemRead
+        }
         if (atLineEnd) {
           itemEnd = blockEnd
           itemI = cx.block.children.length

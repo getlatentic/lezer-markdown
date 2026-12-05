@@ -679,6 +679,31 @@ function foo() {
     ist(reused.indexOf(50), -1)
   })
 
+  // The paragraph after a definition continues the one the definition
+  // was taken from, so reuse may neither start at it nor stop before it.
+  for (let [name, doc, from, to, insert] of [
+    ["starts at the paragraph after a definition", "[a]: b\n    c\n", 0, 6, "# h"],
+    ["stops before the paragraph after a definition", "[a]: b\n    c\nd\n", 13, 14, "e"],
+    ["stops between two definitions", "[a]: b\n[c]: d\n    e\nf\n", 20, 21, "g"],
+    ["starts at a lazy paragraph after a definition", "> [a]: b\n    c\n", 0, 8, "> # h"],
+  ] as const) it(`reparses when reuse ${name}`, () => {
+    let doc2 = doc.slice(0, from) + insert + doc.slice(to)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                              [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("reparses when reuse starts at a group that begins with the paragraph after a definition", () => {
+    let doc = ""
+    for (let i = 0; i < 300; i++) doc += `[a${i}]: b\n    c\n\n`
+    let tree = parser.parse(doc)
+    for (let i = 0; i < 300; i += 7) {
+      let from = doc.indexOf(`[a${i}]`), to = doc.indexOf("\n", from), doc2 = doc.slice(0, from) + "# h" + doc.slice(to)
+      let fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: from, toA: to, fromB: from, toB: from + 3}])
+      compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    }
+  })
+
   for (let [name, doc, edit] of [
     ["an indented code block", "a\n\n    code\n\n\nafter\n", "    "],
     ["a list item", "- a\n\n  b\n\n\nafter\n", "  "],

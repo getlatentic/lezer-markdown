@@ -1106,6 +1106,54 @@ title'}}
 {P:bar}
 `)
 
+  // The lines after a definition are the rest of the paragraph it was
+  // taken from, so a line that can't interrupt a paragraph stays text.
+  test("Link reference definitions (indented line after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+    {P:bar}
+`)
+
+  test("Link reference definitions (lazy line after a definition in a quote)", `
+{Q:{q:>} {LR:{LL:[foo]}{L::} {URL:/url}}
+    {P:bar}}
+`)
+
+  test("Link reference definitions (line after a definition in a quote)", `
+{Q:{q:>} {LR:{LL:[foo]}{L::} {URL:/url}}
+{q:>}     {P:bar}}
+`)
+
+  test("Link reference definitions (ordered list from 2 after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:2. bar}
+`)
+
+  test("Link reference definitions (empty list item after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:-}
+`)
+
+  test("Link reference definitions (HTML tag after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:{HT:<x-y>}}
+`)
+
+  test("Link reference definitions (thematic break after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{HR:---}
+`)
+
+  test("Link reference definitions (equals line after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:===}
+`)
+
+  test("Link reference definitions (indented line after two definitions)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{LR:{LL:[bar]}{L::} {URL:/url}}
+    {P:baz}
+`)
+
   test("Link reference definitions (example 166)", `
 {P:{Ln:{L:[}foo{L:]}}: /url 'title}
 

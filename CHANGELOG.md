@@ -24,6 +24,8 @@ Each line of an indented code block needs four columns past its own containers' 
 
 Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
 
+Read the lines after a link reference definition as the rest of the paragraph it was taken from, as CommonMark specifies. 1.8.3 started a block at the next line, so an indented line became a code block, a line in a quote left by its `>` ended the quote, and `2.`, an empty list item or a custom HTML tag started a block that can't interrupt a paragraph. A `---` line under definitions alone is still a thematic break. Incremental parsing neither resumes nor starts reuse at the rest of such a paragraph.
+
 A line that doesn't continue every open container can start an empty list item, an ordered list starting past 1, or an HTML block of the kind that can't interrupt a paragraph, as CommonMark specifies. 1.8.3 read such a line as lazy paragraph text. In return, a line inside a list item no longer starts those blocks just because a list is open: `- a` followed by an indented `-` underlines a heading, as CommonMark specifies.
 
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
