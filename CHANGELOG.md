@@ -12,7 +12,7 @@ End a stopped parse's open blocks at the last line it processed. Reading the nex
 
 Treat a closed fragment that ends before the new parse ends as open. It ended where the last parse stopped reading, so a block at its end may continue past it. Markdown nested in a fenced block through `parseCode` hit this when the fence's range grew: adding a backtick to an opening fence kept the old split into blocks inside it.
 
-Treat a tab after a quote's `>` as the marker's space when the line opens the quote, as when it continues one. `>` and a tab followed by text opened a quote holding a code block, the same line continuing a quote gave a paragraph, and incremental parsing kept the code block where a fresh parse gave the paragraph. 1.8.3 parses such a line as a code block; the fork follows CommonMark.
+A tab after a quote's `>` fills the marker's one column of space and leaves the rest of its width as indentation of the quote's content, both when the line opens the quote and when it continues one. 1.8.3 gave the opening line the whole tab as indentation and dropped the rest of the tab on a continuing line, so the two disagreed and incremental parsing could keep a code block where a fresh parse gave a paragraph. The fork follows CommonMark: `>\t  foo` holds a code block and `>\t foo` a paragraph.
 
 Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
 

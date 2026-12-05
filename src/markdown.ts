@@ -278,7 +278,7 @@ const DefaultSkipMarkup: {[type: number]: (bl: CompositeBlock, cx: BlockContext,
   [Type.Blockquote](bl, cx, line) {
     if (line.next != 62 /* '>' */) return false
     line.markers.push(elt(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1))
-    line.moveBase(line.pos + (space(line.text.charCodeAt(line.pos + 1)) ? 2 : 1))
+    skipQuoteMark(line)
     bl.end = cx.lineStart + line.text.length
     return true
   },
@@ -321,7 +321,15 @@ function isFencedCode(line: Line) {
 // A tab after the marker counts as its space, as it does when a line
 // continues a quote (see `DefaultSkipMarkup`).
 function isBlockquote(line: Line) {
-  return line.next != 62 /* '>' */ ? -1 : space(line.text.charCodeAt(line.pos + 1)) ? 2 : 1
+  return line.next == 62 /* '>' */
+}
+
+// Move the line's base past a quote marker and the one column of space
+// that may follow it. A tab there fills that column and leaves the rest
+// of its width as indentation of the quote's content.
+function skipQuoteMark(line: Line) {
+  if (space(line.text.charCodeAt(line.pos + 1))) line.moveBaseColumn(line.indent + 2)
+  else line.moveBase(line.pos + 1)
 }
 
 function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean) {
@@ -506,11 +514,10 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
   },
 
   Blockquote(cx, line) {
-    let size = isBlockquote(line)
-    if (size < 0) return false
+    if (!isBlockquote(line)) return false
     cx.startContext(Type.Blockquote, line.pos)
     cx.addNode(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1)
-    line.moveBase(line.pos + size)
+    skipQuoteMark(line)
     return null
   },
 
@@ -698,7 +705,7 @@ const DefaultLeafBlocks: {[name: string]: (cx: BlockContext, leaf: LeafBlock) =>
 const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
   (_, line) => isAtxHeading(line) >= 0,
   (_, line) => isFencedCode(line) >= 0,
-  (_, line) => isBlockquote(line) >= 0,
+  (_, line) => isBlockquote(line),
   (p, line) => isBulletList(line, p, true) >= 0,
   (p, line) => isOrderedList(line, p, true) >= 0,
   (p, line) => isHorizontalRule(line, p, true) >= 0,

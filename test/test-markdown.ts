@@ -48,6 +48,16 @@ describe("CommonMark spec", () => {
 {Q:{q:>}		{CB:{cT:foo}}}
 `)
 
+  test("Tabs after a quote marker keep the columns past its space", `
+{Q:{q:>}	  {CB:{cT:foo}}}
+`)
+
+  test("Tabs after a continuing quote marker keep the columns past its space", `
+{Q:{q:>} {P:a}
+{q:>}
+{q:>}	  {CB:{cT:foo}}}
+`)
+
   test("Tabs (example 7)", `
 {BL:{LI:{l:-}		{CB:{cT:foo}}}}
 `)
