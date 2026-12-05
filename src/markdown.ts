@@ -196,6 +196,9 @@ export class LeafBlock {
   ) {}
 }
 
+// The columns of indentation that make a line code text.
+const CodeIndent = 4
+
 /// Data structure used during block-level per-line parsing.
 export class Line {
   /// The line's full text.
@@ -225,6 +228,16 @@ export class Line {
   indent = 0
   /// The character code of the character after `pos`.
   next = -1
+
+  /// @internal
+  /// Whether the line holds only space past its containers' markup.
+  get blank() { return this.next < 0 }
+
+  /// @internal
+  /// Whether the line's content is indented four or more columns past
+  /// its containers' content, which makes it code text rather than the
+  /// start of a block.
+  get codeIndented() { return this.indent >= this.baseIndent + CodeIndent }
 
   /// @internal
   forward() {
@@ -337,9 +350,9 @@ export class Line {
 }
 
 function skipForList(bl: CompositeBlock, cx: BlockContext, line: Line) {
-  if (line.pos == line.text.length ||
+  if (line.blank ||
       (bl != cx.block && line.indent >= cx.stack[line.depth + 1].value + line.baseIndent)) return true
-  if (line.indent >= line.baseIndent + 4) return false
+  if (line.codeIndented) return false
   let size = (bl.type == Type.OrderedList ? isOrderedList : isBulletList)(line, cx, false)
   return size > 0 &&
     (bl.type != Type.BulletList || isHorizontalRule(line, cx, false) < 0) &&
@@ -349,14 +362,14 @@ function skipForList(bl: CompositeBlock, cx: BlockContext, line: Line) {
 const DefaultSkipMarkup: {[type: number]: (bl: CompositeBlock, cx: BlockContext, line: Line) => boolean} = {
   [Type.Blockquote](bl, cx, line) {
     // A `>` indented four columns past the container's content is text.
-    if (line.next != 62 /* '>' */ || line.indent >= line.baseIndent + 4) return false
+    if (line.next != 62 /* '>' */ || line.codeIndented) return false
     line.markers.push(elt(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1))
     skipQuoteMark(line)
     bl.end = cx.lineStart + line.text.length
     return true
   },
   [Type.ListItem](bl, cx, line) {
-    if (line.next < 0) { // Blank line
+    if (line.blank) {
       if (bl.blank) return false // Can't continue an empty list item with a blank line
     } else {
       if (line.indent < line.baseIndent + bl.value) return false
@@ -452,7 +465,7 @@ function isAtxHeading(line: Line) {
 }
 
 function isSetextUnderline(line: Line) {
-  if (line.next != 45 && line.next != 61 /* '-=' */ || line.indent >= line.baseIndent + 4) return -1
+  if (line.next != 45 && line.next != 61 /* '-=' */ || line.codeIndented) return -1
   let pos = line.pos + 1
   while (pos < line.text.length && line.text.charCodeAt(pos) == line.next) pos++
   let end = pos
@@ -512,18 +525,16 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
   LinkReference: undefined,
 
   IndentedCode(cx, line) {
-    let base = line.baseIndent + 4
-    // A line holding only space after its containers' markup is blank.
-    if (line.indent < base || line.pos == line.text.length) return false
-    let start = line.findColumn(base)
+    if (!line.codeIndented || line.blank) return false
+    let start = line.findColumn(line.baseIndent + CodeIndent)
     let from = cx.lineStart + start, to = cx.lineStart + line.text.length
     let marks: Element[] = [], pendingMarks: Element[] = []
     addCodeText(marks, from, to)
     while (cx.nextLine() && line.depth >= cx.stack.length) {
-      if (line.pos == line.text.length) { // Empty
+      if (line.blank) {
         addCodeText(pendingMarks, cx.lineStart - 1, cx.lineStart)
         for (let m of line.markers) pendingMarks.push(m)
-      } else if (line.indent < line.baseIndent + 4) {
+      } else if (!line.codeIndented) {
         break
       } else {
         if (pendingMarks.length) {
@@ -536,7 +547,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
         addCodeText(marks, cx.lineStart - 1, cx.lineStart)
         for (let m of line.markers) marks.push(m)
         to = cx.lineStart + line.text.length
-        let codeStart = cx.lineStart + line.findColumn(line.baseIndent + 4)
+        let codeStart = cx.lineStart + line.findColumn(line.baseIndent + CodeIndent)
         if (codeStart < to) addCodeText(marks, codeStart, to)
       }
     }
@@ -560,7 +571,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
 
     for (let first = true, empty = true, hasLine = false; cx.nextLine() && line.depth >= cx.stack.length; first = false) {
       let i = line.pos
-      if (line.indent - line.baseIndent < 4)
+      if (!line.codeIndented)
         while (i < line.text.length && line.text.charCodeAt(i) == ch) i++
       if (i - line.pos >= len && line.skipSpace(i) == line.text.length) {
         for (let m of line.markers) marks.push(m)
@@ -933,7 +944,7 @@ export class BlockContext implements PartialParse {
       }
       break
     }
-    if (line.pos == line.text.length)
+    if (line.blank)
       return this.nextLine() ? null : this.finish()
 
     let leaf = this.leafLines(this.startLeaf(false))
@@ -961,16 +972,16 @@ export class BlockContext implements PartialParse {
   private leafLines(leaf: LeafBlock): LeafBlock | null {
     let {line} = this, skip = this.parser.linesLocal && this.stack.length == 1 && this.ranges.length == 1
     lines: while (this.nextLine()) {
-      if (line.pos == line.text.length) break
+      if (line.blank) break
       if (skip && this.takeKeptLines(leaf)) continue
-      if (line.indent < line.baseIndent + 4) {
+      if (!line.codeIndented) {
         for (let stop of this.parser.endLeafBlock) if (stop(this, line, leaf)) break lines
       }
       for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) {
         if (!(parser instanceof LinkReferenceParser)) return null
         // Under definitions alone, a `---` line underlines no heading,
         // so it is a thematic break, which interrupts a paragraph.
-        if (line.indent < line.baseIndent + 4 && isHorizontalRule(line, this, false) >= 0) return null
+        if (!line.codeIndented && isHorizontalRule(line, this, false) >= 0) return null
         for (let m of line.markers) this.addNode(m.type, m.from, m.to)
         leaf = this.startLeaf(true)
         continue lines
