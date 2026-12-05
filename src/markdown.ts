@@ -2997,21 +2997,30 @@ export class InlineContext {
   static emphasisUnderscore = EmphasisUnderscore
 }
 
-function injectMarks(elements: readonly Element[], marks: Element[]) {
+function injectMarks(elements: readonly Element[], marks: readonly Element[]): readonly Element[] {
   if (!marks.length) return elements
   if (!elements.length) return marks
-  let elts = elements.slice(), eI = 0
-  for (let mark of marks) {
-    while (eI < elts.length && elts[eI].to < mark.to) eI++
-    if (eI < elts.length && elts[eI].from < mark.from) {
-      let e = elts[eI]
-      if (!(e instanceof TreeElement))
-        elts[eI] = new Element(e.type, e.from, e.to, injectMarks(e.children, [mark]))
+  // One pass over both sorted lists. The marks inside an element go
+  // into its children together, so each element is rebuilt once.
+  let out: Element[] = [], eI = 0, mI = 0
+  while (mI < marks.length) {
+    let mark = marks[mI]
+    while (eI < elements.length && elements[eI].to < mark.to) out.push(elements[eI++])
+    let e = eI < elements.length ? elements[eI] : null
+    if (e && e.from < mark.from) {
+      let end = mI + 1
+      while (end < marks.length && marks[end].to <= e.to) end++
+      // A prebuilt tree can't take marks; they are dropped.
+      out.push(e instanceof TreeElement ? e : new Element(e.type, e.from, e.to, injectMarks(e.children, marks.slice(mI, end))))
+      eI++
+      mI = end
     } else {
-      elts.splice(eI++, 0, mark)
+      out.push(mark)
+      mI++
     }
   }
-  return elts
+  while (eI < elements.length) out.push(elements[eI++])
+  return out
 }
 
 // A block's end depends on the line after it, and deciding that

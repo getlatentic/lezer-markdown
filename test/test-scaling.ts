@@ -77,6 +77,13 @@ describe("GFM autolinks in one long paragraph", () => {
   it("takes linear time in the number of URLs in an open link before trailing dots", () => linear(copies => "[www.a.b/".repeat(copies) + ".".repeat(copies)))
 })
 
+describe("A paragraph in a quote", () => {
+  // Inserting each mark shifted the nodes after it, which dominates
+  // only past about 100000 marks.
+  it("takes linear time in the number of quote marks among inline nodes", () => linear(copies => "> a *x* b\n".repeat(copies * 8))).timeout(20000)
+  it("takes linear time in the number of quote marks inside one inline node", () => linear(copies => "> *a\n" + "> b\n".repeat(copies) + "> c*\n"))
+})
+
 // Past a few thousand levels, collecting the deep tree costs more than
 // parsing it, so these stay below that. Collection still adds pauses
 // that grow with the heap, which pushed the ratio to 26 once in a full
