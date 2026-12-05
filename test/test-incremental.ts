@@ -642,6 +642,14 @@ function foo() {
     }
   }).timeout(30000)
 
+  it("finds the line break before a line that starts after an empty range", () => {
+    let doc = "  >\t   >", doc2 = "\n\t   >"
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc, [], [{from: 0, to: 1}, {from: 4, to: 4}, {from: 4, to: 8}])),
+                                              [{fromA: 0, toA: 3, fromB: 0, toB: 1}])
+    let ranges = [{from: 0, to: 1}, {from: 2, to: 2}, {from: 2, to: 6}]
+    compareTree(parser.parse(doc2, fragments, ranges), parser.parse(doc2, [], ranges))
+  })
+
   it("parses `>` and a tab alike when they open a quote and when they continue one", () => {
     let doc = "\n>\t e\n>>", doc2 = ">" + doc
     let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: 0, toA: 0, fromB: 0, toB: 1}])

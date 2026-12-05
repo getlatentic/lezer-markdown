@@ -3139,14 +3139,15 @@ class FragmentCursor {
 
   // The line break before the line must be shared, so that the line
   // starts a line in both documents, in the same container context.
-  // At the start of the parsed text there is none, so the fragment
-  // must not have been cut open there. A line starting a later range
-  // follows the line break that ends the range before it.
+  // A line starting a range follows the line break that ends the last
+  // range before it holding text. At the start of the parsed text
+  // there is none, so the fragment must not have been cut open there.
   coversLineBreakBefore(lineStart: number, rangeI: number) {
     let frag = this.fragment!, {ranges} = this.rangeMap
-    if (lineStart == ranges[0].from) return frag.from <= lineStart && !frag.openStart
-    let lineBreak = rangeI && lineStart == ranges[rangeI].from ? ranges[rangeI - 1].to - 1 : lineStart - 1
-    return frag.from <= lineBreak
+    if (lineStart > ranges[rangeI].from) return frag.from < lineStart
+    let prev = rangeI - 1
+    while (prev >= 0 && ranges[prev].from == ranges[prev].to) prev--
+    return prev < 0 ? frag.from <= lineStart && !frag.openStart : frag.from < ranges[prev].to
   }
 
   matches(hash: number) {
