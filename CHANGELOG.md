@@ -14,6 +14,8 @@ Treat a closed fragment that ends before the new parse ends as open. It ended wh
 
 A tab after a quote's `>` fills the marker's one column of space and leaves the rest of its width as indentation of the quote's content, both when the line opens the quote and when it continues one. 1.8.3 gave the opening line the whole tab as indentation and dropped the rest of the tab on a continuing line, so the two disagreed and incremental parsing could keep a code block where a fresh parse gave a paragraph. The fork follows CommonMark: `>\t  foo` holds a code block and `>\t foo` a paragraph.
 
+A line holding only space after a container's markup is blank, so it starts no code block, however far a tab or spaces indent it. 1.8.3 gave `>      ` or `-      ` an empty code block.
+
 Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
 
 Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.

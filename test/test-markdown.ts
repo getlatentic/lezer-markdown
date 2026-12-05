@@ -3619,4 +3619,10 @@ _bar_
 {Q:{q:>} {SH2:Title
 {q:>} more
 {q:>} {h:---}}}`)
+
+  // A container's line holding only space is blank, whatever its indentation.
+  for (let doc of [">\t  ", ">      ", "- >\t  ", "-      ", "1.      "]) it(`starts no code block on the blank line ${JSON.stringify(doc)}`, () => {
+    let tree = parser.parse(doc).toString()
+    if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
 })

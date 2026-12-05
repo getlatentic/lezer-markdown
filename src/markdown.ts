@@ -449,7 +449,8 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
 
   IndentedCode(cx, line) {
     let base = line.baseIndent + 4
-    if (line.indent < base) return false
+    // A line holding only space after its containers' markup is blank.
+    if (line.indent < base || line.pos == line.text.length) return false
     let start = line.findColumn(base)
     let from = cx.lineStart + start, to = cx.lineStart + line.text.length
     let marks: Element[] = [], pendingMarks: Element[] = []

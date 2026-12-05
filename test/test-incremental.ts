@@ -58,6 +58,18 @@ class State {
   }
 }
 
+// Adds an empty block at the end of a line holding only `!`.
+const emptyAtEnd = parser.configure({
+  defineNodes: [{name: "Empty", block: true}],
+  parseBlock: [{name: "Empty", parse(cx, line) {
+    if (line.text.slice(line.pos) != "!") return false
+    let end = cx.lineStart + line.text.length
+    cx.addElement(cx.elt("Empty", end, end))
+    cx.nextLine()
+    return true
+  }}]
+})
+
 let _state1: State | null = null, state1 = () => _state1 || (_state1 = State.start(doc1))
 
 function overlap(a: Tree, b: Tree) {
@@ -261,8 +273,13 @@ The first X *y* X<
   })
 
   it("places an empty node at the end of the last range", () => {
-    ist(parser.parse("> \n    ", [], [{from: 0, to: 2}, {from: 3, to: 7}]).toString(), "Document(Blockquote(QuoteMark,CodeBlock(CodeText)))")
-    ist(parser.parse("-      ", [], [{from: 0, to: 5}, {from: 6, to: 7}]).toString(), "Document(BulletList(ListItem(ListMark,CodeBlock(CodeText))))")
+    let nodes = (doc: string, ranges: {from: number, to: number}[]) => {
+      let out: string[] = []
+      emptyAtEnd.parse(doc, [], ranges).iterate({enter: n => { out.push(`${n.name}:${n.from}-${n.to}`) }})
+      return out.join(" ")
+    }
+    ist(nodes("> \n!", [{from: 0, to: 2}, {from: 3, to: 4}]), "Document:0-4 Blockquote:0-4 QuoteMark:0-1 Empty:4-4")
+    ist(nodes("- X!", [{from: 0, to: 2}, {from: 3, to: 4}]), "Document:0-4 BulletList:0-4 ListItem:0-4 ListMark:0-1 Empty:4-4")
   })
 
   it("can reuse nodes at the end of the document", () => {
@@ -354,9 +371,9 @@ function foo() {
   // the tree of that joined text with positions mapped back. A node's start
   // at a range boundary lies in the next range, its end in the one before.
   it("keeps an empty node at a range's end inside that range", () => {
-    let tree = parser.parse("> X    a\n", [], [{from: 0, to: 2}, {from: 3, to: 7}, {from: 8, to: 9}]), nodes: string[] = []
+    let tree = emptyAtEnd.parse("> X!Y\n", [], [{from: 0, to: 2}, {from: 3, to: 4}, {from: 5, to: 6}]), nodes: string[] = []
     tree.iterate({enter: n => { nodes.push(`${n.name}:${n.from}-${n.to}`) }})
-    ist(nodes.join(" "), "Document:0-9 Blockquote:0-7 QuoteMark:0-1 CodeBlock:7-7 CodeText:7-7")
+    ist(nodes.join(" "), "Document:0-6 Blockquote:0-4 QuoteMark:0-1 Empty:4-4")
   })
 
   it("keeps a node that crosses a gap balanced", () => {
