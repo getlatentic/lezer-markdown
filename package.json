@@ -13,17 +13,24 @@
   "author": "Marijn Haverbeke <marijn@haverbeke.berlin>",
   "license": "MIT",
   "devDependencies": {
+    "@lezer/html": "^1.0.0",
+    "@marijn/buildtool": "^0.1.6",
+    "@types/mocha": "^10.0.10",
+    "@types/node": "^22.20.7",
+    "builddocs": "^1.0.0",
+    "getdocs-ts": "^0.1.0",
     "ist": "^1.1.1",
     "mocha": "^10.2.0",
-    "@lezer/html": "^1.0.0",
-    "getdocs-ts": "^0.1.0",
-    "builddocs": "^1.0.0",
-    "@marijn/buildtool": "^0.1.6"
+    "typescript": "^5.9.3"
   },
   "dependencies": {
-    "@lezer/common": "^1.5.0",
+    "@lezer/common": "^1.5.6",
     "@lezer/highlight": "^1.0.0"
   },
+  "files": [
+    "dist",
+    "CHANGELOG.md"
+  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/getlatentic/lezer-markdown.git"
@@ -31,6 +38,7 @@
   "scripts": {
     "watch": "node build.js --watch",
     "prepare": "node build.js",
+    "typecheck": "tsc --noEmit -p . && tsc -p test",
     "test": "mocha",
     "build-readme": "node bin/build-readme.cjs",
     "bench": "node build.js && pnpm --dir bench/upstream install --silent && node bench/bench.mjs"

@@ -48,6 +48,16 @@ describe("CommonMark spec", () => {
 {Q:{q:>}		{CB:{cT:foo}}}
 `)
 
+  test("Tabs after a quote marker keep the columns past its space", `
+{Q:{q:>}	  {CB:{cT:foo}}}
+`)
+
+  test("Tabs after a continuing quote marker keep the columns past its space", `
+{Q:{q:>} {P:a}
+{q:>}
+{q:>}	  {CB:{cT:foo}}}
+`)
+
   test("Tabs (example 7)", `
 {BL:{LI:{l:-}		{CB:{cT:foo}}}}
 `)
@@ -3609,4 +3619,36 @@ _bar_
 {Q:{q:>} {SH2:Title
 {q:>} more
 {q:>} {h:---}}}`)
+
+  // A container's line holding only space is blank, whatever its indentation.
+  for (let doc of [">\t  ", ">      ", "- >\t  ", "-      ", "1.      "]) it(`starts no code block on the blank line ${JSON.stringify(doc)}`, () => {
+    let tree = parser.parse(doc).toString()
+    if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
+
+  // A list item whose marker is followed only by space starts with a blank
+  // line, so a blank line after it ends the item.
+  for (let doc of ["-  \n\n  foo", "-      \n\n  foo", "1.   \n\n   foo", "* \t \n\n  foo"]) it(`ends the empty item ${JSON.stringify(doc)} at a blank line`, () => {
+    let tree = parser.parse(doc).toString()
+    if (!/^Document\((Bullet|Ordered)List\(ListItem\(ListMark\)\),Paragraph\)$/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
+
+  // Each line of an indented code block needs four columns past its own
+  // containers' indentation, which can differ from the first line's.
+  test("Ends indented code by each line's own quote indentation", `
+{Q:{q:>}     {CB:{cT:code}}
+   {q:>}   {P:x}}`)
+
+  test("Ends indented code by each line's own quote indentation after a tab", `
+{Q:{q:>}		{CB:{cT:code}}
+  {q:>}   {P:x}}`)
+
+  // A `>` indented four or more columns is no quote marker.
+  test("Doesn't continue a quote at a marker indented four columns", `
+{Q:{q:>} {P:a
+    > b}}`)
+
+  test("Doesn't continue quoted code at a marker indented four columns", `
+{Q:{q:>}     {CB:{cT:foo}}}
+    {CB:{cT:> bar}}`)
 })

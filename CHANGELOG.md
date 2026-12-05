@@ -6,9 +6,39 @@ Based on @lezer/markdown 1.8.3.
 
 Reuse a block from a tree fragment only after a line break that both documents share. An edit at the start of the document, or a line break inserted inside a list item, could keep an indented code block that a fresh parse does not produce.
 
+Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a line break, since the line continues in the next range, or when an empty node ended the last range. Incremental parses crashed or misplaced nodes after reuse before a gap, gave a block the wrong end after a reused child crossing a gap, counted lines inside gaps when deciding what to reuse, and reused the line after a gap without the line break before it. After reuse, a line that crosses a gap resumed from the wrong position, and the look at the next line ignored the ranges. An empty node at the end of a range moved past the gap after it, stretching its parent across the gap. When the last range was empty, the tree ended at the end of the last text, so its fragment ended before an edit in that range, the edit never cut it, and an incremental parse reused a block whose next line had changed. The tree now ends at the last range's end.
+
+End a stopped parse's open blocks at the last line it processed. Reading the next line could extend a quote over that line, so the stopped tree claimed text it never parsed.
+
+Treat a closed fragment that ends before the new parse ends as open. It ended where the last parse stopped reading, so a block at its end may continue past it. Markdown nested in a fenced block through `parseCode` hit this when the fence's range grew: adding a backtick to an opening fence kept the old split into blocks inside it.
+
+A tab after a quote's `>` fills the marker's one column of space and leaves the rest of its width as indentation of the quote's content, both when the line opens the quote and when it continues one. 1.8.3 gave the opening line the whole tab as indentation and dropped the rest of the tab on a continuing line, so the two disagreed and incremental parsing could keep a code block where a fresh parse gave a paragraph. The fork follows CommonMark: `>\t  foo` holds a code block and `>\t foo` a paragraph.
+
+A line holding only space after a container's markup is blank, so it starts no code block, however far a tab or spaces indent it. 1.8.3 gave `>      ` or `-      ` an empty code block.
+
+A list item whose marker is followed only by space starts empty, however many spaces follow, so a blank line after it ends the item. 1.8.3 treated `-  ` as an item with content, and `-  \n\n  foo` put `foo` inside it.
+
+A `>` indented four or more columns past its container's content continues no quote. 1.8.3 read it as a quote marker, so `> a` followed by `    > b` put a quote mark inside the paragraph.
+
+Each line of an indented code block needs four columns past its own containers' indentation. 1.8.3 measured every line against the first one, whose quote marker can sit at a different column, so `>     code` followed by `   >   x` kept `x` in the code.
+
+Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
+
+Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
+
 ### Performance
 
-Inline parsing takes linear time in the number of links, autolinks, inline HTML openers and unopened emphasis closers in a paragraph. Each of these cost quadratic time.
+Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans, unopened emphasis closers and emphasis markers that are only partly used in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.
+
+A run of spaces takes linear time. The hard break check scanned the rest of the run from each space in it.
+
+Containers take time in the characters they cover: those opened on one line, such as `> - > - …` or `- - - …`, and the markup a line inside deeply nested list items skips, with spaces or tabs. Each container counted columns from the start of the line, and each list marker checked the rest of its line for a thematic break.
+
+The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, in the number of URLs ending in `;`, in the number of URL starts inside a domain rejected for an underscore, and in the number of URLs inside an open `[`, whatever follows them.
+
+A parse over many ranges takes time in the number of lines plus the number of ranges. Each line walked every range, and a line crossing many ranges searched to its end once per range.
+
+A key in a long list reuses the items around it in groups: ten times as many items cost about 1.4 times as many tree steps. Each item was reused on its own. This holds with parse ranges too: a node that crosses a gap keeps its children grouped and balanced, where it held them in one flat list.
 
 Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
 

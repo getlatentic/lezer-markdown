@@ -1,6 +1,7 @@
 import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, NodeSet, TreeCursor,
         Input, Parser, PartialParse, SyntaxNode, ParseWrapper, IterMode} from "@lezer/common"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
+import {RangeMap} from "./ranges"
 
 class CompositeBlock {
   static create(type: number, value: number, from: number, parentHash: number, end: number) {
@@ -20,7 +21,7 @@ class CompositeBlock {
               readonly from: number,
               readonly hash: number,
               public end: number,
-              readonly children: (Tree | TreeBuffer)[],
+              readonly children: Tree[],
               readonly positions: number[]) {
     this.hashProp = [[NodeProp.contextHash, hash]]
   }
@@ -35,10 +36,46 @@ class CompositeBlock {
   toTree(nodeSet: NodeSet, end = this.end) {
     let last = this.children.length - 1
     if (last >= 0) end = Math.max(end, this.positions[last] + this.children[last].length + this.from)
-    return new Tree(nodeSet.types[this.type], this.children, this.positions, end - this.from).balance({
-      makeTree: (children, positions, length) => new Tree(NodeType.none, children, positions, length, this.hashProp)
-    })
+    let makeTree: MakeTree = (children, positions, length) =>
+      new Tree(NodeType.none, children, positions, length, this.hashProp)
+    let {children, positions} = isMixed(this.children) ? groupRuns(this.children, this.positions, makeTree)
+      : {children: this.children, positions: this.positions}
+    return new Tree(nodeSet.types[this.type], children, positions, end - this.from).balance({makeTree})
   }
+}
+
+// The signature `Tree.balance` takes for building its groups.
+type MakeTree = (children: readonly (Tree | TreeBuffer)[], positions: readonly number[], length: number) => Tree
+
+// Whether a block's children mix reused groups of nodes with other
+// nodes. Balancing counts a group that holds anything but groups as
+// one node, so a group taken whole and balanced together with a new
+// node would hide its depth, and repeated edits would nest such groups
+// ever deeper.
+function isMixed(children: readonly Tree[]) {
+  let groups = 0
+  for (let ch of children) if (ch.type.isAnonymous) groups++
+  return groups > 0 && groups < children.length
+}
+
+// Wrap each run of children that are not groups in a balanced group of
+// its own, so that every child is a group whose size balancing counts.
+function groupRuns(children: readonly Tree[], positions: readonly number[], makeTree: MakeTree) {
+  let outChildren: Tree[] = [], outPositions: number[] = []
+  for (let i = 0; i < children.length;) {
+    if (children[i].type.isAnonymous) {
+      outChildren.push(children[i])
+      outPositions.push(positions[i++])
+      continue
+    }
+    let start = i, from = positions[i]
+    while (i < children.length && !children[i].type.isAnonymous) i++
+    let run = children.slice(start, i), runPositions = positions.slice(start, i).map(p => p - from)
+    let length = positions[i - 1] + children[i - 1].length - from
+    outChildren.push(makeTree(run, runPositions, length).balance({makeTree}))
+    outPositions.push(from)
+  }
+  return {children: outChildren, positions: outPositions}
 }
 
 export enum Type {
@@ -114,11 +151,18 @@ export class LeafBlock {
 export class Line {
   /// The line's full text.
   text = ""
+  // Where the last thematic break check on this line, for the marker
+  // `ruleMark`, found a character that rules a break out, or -1.
+  private ruleMark = -1
+  private noRuleAt = -1
   /// The base indent provided by the composite contexts (that have
   /// been handled so far).
   baseIndent = 0
   /// The string position corresponding to the base indent.
   basePos = 0
+  // The exact column at `basePos`. A tab can carry it past
+  // `baseIndent`.
+  private baseColumn = 0
   /// The number of contexts handled @internal
   depth = 0
   /// Any markers (i.e. block quote markers) parsed for the contexts.
@@ -152,9 +196,25 @@ export class Line {
   skipSpace(from: number) { return skipSpace(this.text, from) }
 
   /// @internal
+  /// Whether an earlier check on this line found a character after the
+  /// current position that rules out a thematic break of the current
+  /// marker. Nested list markers check the rest of the line once each,
+  /// and this keeps that from taking quadratic time.
+  ruledOut() { return this.ruleMark == this.next && this.noRuleAt > this.pos }
+
+  /// @internal
+  /// Record that the character at `pos` rules out a thematic break of
+  /// the current marker from here.
+  ruleOut(pos: number) {
+    this.ruleMark = this.next
+    this.noRuleAt = pos
+  }
+
+  /// @internal
   reset(text: string) {
     this.text = text
-    this.baseIndent = this.basePos = this.pos = this.indent = 0
+    this.ruleMark = this.noRuleAt = -1
+    this.baseIndent = this.basePos = this.baseColumn = this.pos = this.indent = 0
     this.forwardInner()
     this.depth = 1
     while (this.markers.length) this.markers.pop()
@@ -165,14 +225,26 @@ export class Line {
   /// parsers](#BlockParser.parse) or [markup skipping
   /// functions](#NodeSpec.composite).
   moveBase(to: number) {
+    this.baseColumn = this.columnAt(to)
     this.basePos = to
     this.baseIndent = this.countIndent(to, this.pos, this.indent)
   }
 
   /// Move the line's base position forward to the given _column_.
   moveBaseColumn(indent: number) {
+    let to = this.findColumn(indent)
+    this.baseColumn = this.columnAt(to)
     this.baseIndent = indent
-    this.basePos = this.findColumn(indent)
+    this.basePos = to
+  }
+
+  // The column at `to`, counted from the nearest position before it
+  // whose column is known, so containers skipped one after another on
+  // a line cost the characters they cover.
+  private columnAt(to: number) {
+    if (to >= this.pos) return this.countIndent(to, this.pos, this.indent)
+    if (to >= this.basePos) return this.countIndent(to, this.basePos, this.baseColumn)
+    return this.countIndent(to)
   }
 
   /// Store a composite-block-level marker. Should be called from
@@ -192,8 +264,16 @@ export class Line {
 
   /// Find the position corresponding to the given column.
   findColumn(goal: number) {
-    let i = 0
-    for (let indent = 0; i < this.text.length && indent < goal; i++)
+    // The base is the first position at or past column `baseIndent`,
+    // so it is also the first one at or past any column up to its own.
+    if (this.baseIndent <= goal && goal <= this.baseColumn) return this.basePos
+    // Start from the furthest position whose known column is at most
+    // the goal, so nested containers cost the characters they cover,
+    // not the whole prefix each time.
+    let i = 0, indent = 0
+    if (this.indent <= goal) { i = this.pos; indent = this.indent }
+    else if (this.baseColumn <= goal) { i = this.basePos; indent = this.baseColumn }
+    for (; i < this.text.length && indent < goal; i++)
       indent += this.text.charCodeAt(i) == 9 ? 4 - indent % 4 : 1
     return i
   }
@@ -219,9 +299,10 @@ function skipForList(bl: CompositeBlock, cx: BlockContext, line: Line) {
 
 const DefaultSkipMarkup: {[type: number]: (bl: CompositeBlock, cx: BlockContext, line: Line) => boolean} = {
   [Type.Blockquote](bl, cx, line) {
-    if (line.next != 62 /* '>' */) return false
+    // A `>` indented four columns past the container's content is text.
+    if (line.next != 62 /* '>' */ || line.indent >= line.baseIndent + 4) return false
     line.markers.push(elt(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1))
-    line.moveBase(line.pos + (space(line.text.charCodeAt(line.pos + 1)) ? 2 : 1))
+    skipQuoteMark(line)
     bl.end = cx.lineStart + line.text.length
     return true
   },
@@ -261,17 +342,28 @@ function isFencedCode(line: Line) {
   return pos
 }
 
+// A tab after the marker counts as its space, as it does when a line
+// continues a quote (see `DefaultSkipMarkup`).
 function isBlockquote(line: Line) {
-  return line.next != 62 /* '>' */ ? -1 : line.text.charCodeAt(line.pos + 1) == 32 ? 2 : 1
+  return line.next == 62 /* '>' */
+}
+
+// Move the line's base past a quote marker and the one column of space
+// that may follow it. A tab there fills that column and leaves the rest
+// of its width as indentation of the quote's content.
+function skipQuoteMark(line: Line) {
+  if (space(line.text.charCodeAt(line.pos + 1))) line.moveBaseColumn(line.indent + 2)
+  else line.moveBase(line.pos + 1)
 }
 
 function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean) {
   if (line.next != 42 && line.next != 45 && line.next != 95 /* '_-*' */) return -1
+  if (line.ruledOut()) return -1
   let count = 1
   for (let pos = line.pos + 1; pos < line.text.length; pos++) {
     let ch = line.text.charCodeAt(pos)
     if (ch == line.next) count++
-    else if (!space(ch)) return -1
+    else if (!space(ch)) { line.ruleOut(pos); return -1 }
   }
   // Setext headers take precedence
   if (breaking && line.next == 45 && isSetextUnderline(line) > -1 && line.depth == cx.stack.length &&
@@ -379,7 +471,8 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
 
   IndentedCode(cx, line) {
     let base = line.baseIndent + 4
-    if (line.indent < base) return false
+    // A line holding only space after its containers' markup is blank.
+    if (line.indent < base || line.pos == line.text.length) return false
     let start = line.findColumn(base)
     let from = cx.lineStart + start, to = cx.lineStart + line.text.length
     let marks: Element[] = [], pendingMarks: Element[] = []
@@ -388,7 +481,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
       if (line.pos == line.text.length) { // Empty
         addCodeText(pendingMarks, cx.lineStart - 1, cx.lineStart)
         for (let m of line.markers) pendingMarks.push(m)
-      } else if (line.indent < base) {
+      } else if (line.indent < line.baseIndent + 4) {
         break
       } else {
         if (pendingMarks.length) {
@@ -447,11 +540,10 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
   },
 
   Blockquote(cx, line) {
-    let size = isBlockquote(line)
-    if (size < 0) return false
+    if (!isBlockquote(line)) return false
     cx.startContext(Type.Blockquote, line.pos)
     cx.addNode(Type.QuoteMark, cx.lineStart + line.pos, cx.lineStart + line.pos + 1)
-    line.moveBase(line.pos + size)
+    skipQuoteMark(line)
     return null
   },
 
@@ -472,7 +564,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blank = line.basePos == line.text.length
+    cx.block.blank = line.skipSpace(line.basePos) == line.text.length
     return null
   },
 
@@ -485,7 +577,7 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     cx.startContext(Type.ListItem, line.basePos, newBase - line.baseIndent)
     cx.addNode(Type.ListMark, cx.lineStart + line.pos, cx.lineStart + line.pos + size)
     line.moveBaseColumn(newBase)
-    cx.block.blank = line.basePos == line.text.length
+    cx.block.blank = line.skipSpace(line.basePos) == line.text.length
     return null
   },
 
@@ -639,7 +731,7 @@ const DefaultLeafBlocks: {[name: string]: (cx: BlockContext, leaf: LeafBlock) =>
 const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
   (_, line) => isAtxHeading(line) >= 0,
   (_, line) => isFencedCode(line) >= 0,
-  (_, line) => isBlockquote(line) >= 0,
+  (_, line) => isBlockquote(line),
   (p, line) => isBulletList(line, p, true) >= 0,
   (p, line) => isOrderedList(line, p, true) >= 0,
   (p, line) => isHorizontalRule(line, p, true) >= 0,
@@ -676,6 +768,9 @@ export class BlockContext implements PartialParse {
   absoluteLineEnd: number
 
   /// @internal
+  readonly rangeMap: RangeMap
+
+  /// @internal
   constructor(
     /// The parser configuration used.
     readonly parser: MarkdownParser,
@@ -685,11 +780,12 @@ export class BlockContext implements PartialParse {
     /// @internal
     readonly ranges: readonly {from: number, to: number}[],
   ) {
+    this.rangeMap = new RangeMap(ranges)
     this.to = ranges[ranges.length - 1].to
     this.lineStart = this.absoluteLineStart = this.absoluteLineEnd = ranges[0].from
     this.block = CompositeBlock.create(Type.Document, 0, this.lineStart, 0, 0)
     this.stack = [this.block]
-    this.fragments = fragments.length ? new FragmentCursor(fragments, input) : null
+    this.fragments = fragments.length ? new FragmentCursor(fragments, input, this.rangeMap) : null
     this.readLine()
   }
 
@@ -757,16 +853,19 @@ export class BlockContext implements PartialParse {
   }
 
   private reuseFragment(start: number) {
-    if (!this.fragments!.moveTo(this.absoluteLineStart + start, this.absoluteLineStart) ||
+    // `start` is an offset into the line's text, which may run across gaps.
+    let pos = this.rangeMap.toAbsolute(this.lineStart + start)
+    if (!this.fragments!.moveTo(pos, this.absoluteLineStart, this.rangeI) ||
         !this.fragments!.matches(this.block.hash)) return false
     let taken = this.fragments!.takeNodes(this)
     if (!taken) return false
     this.absoluteLineStart += taken
-    this.lineStart = toRelative(this.absoluteLineStart, this.ranges)
+    this.lineStart = this.rangeMap.toRelative(this.absoluteLineStart)
     this.moveRangeI()
     if (this.absoluteLineStart < this.to) {
       this.lineStart++
       this.absoluteLineStart++
+      this.moveRangeI()
       this.readLine()
     } else {
       this.atEnd = true
@@ -810,7 +909,8 @@ export class BlockContext implements PartialParse {
   /// Retrieve the text of the line after the current one, without
   /// actually moving the context's current line forward.
   peekLine() {
-    return this.scanLine(this.absoluteLineEnd + 1).text
+    let start = this.absoluteLineEnd + 1, rangeI = this.rangeMap.rangeAt(start)
+    return this.scanLine(Math.max(start, this.ranges[rangeI].from), rangeI).text
   }
 
   private moveRangeI() {
@@ -822,26 +922,28 @@ export class BlockContext implements PartialParse {
 
   /// @internal
   /// Collect the text for the next line.
-  scanLine(start: number) {
-    let r = scanLineResult
-    r.end = start
+  scanLine(start: number, rangeI: number) {
+    let r = scanLineResult, {ranges} = this
     if (start >= this.to) {
+      r.end = start
       r.text = ""
-    } else {
-      r.text = this.lineChunkAt(start)
-      r.end += r.text.length
-      if (this.ranges.length > 1) {
-        let textOffset = this.absoluteLineStart, rangeI = this.rangeI
-        while (this.ranges[rangeI].to < r.end) {
-          rangeI++
-          let nextFrom = this.ranges[rangeI].from
-          let after = this.lineChunkAt(nextFrom)
-          r.end = nextFrom + after.length
-          r.text = r.text.slice(0, this.ranges[rangeI - 1].to - textOffset) + after
-          textOffset = r.end - r.text.length
-        }
-      }
+      return r
     }
+    let text = this.lineChunkAt(start, rangeI)
+    r.end = start + text.length
+    // Text that reaches a range's end continues in the next range: a
+    // line break there lies in the gap after it.
+    if (rangeI < ranges.length - 1 && ranges[rangeI].to == r.end) {
+      let parts = [text]
+      while (rangeI < ranges.length - 1 && ranges[rangeI].to == r.end) {
+        rangeI++
+        let part = this.lineChunkAt(ranges[rangeI].from, rangeI)
+        parts.push(part)
+        r.end = ranges[rangeI].from + part.length
+      }
+      text = parts.join("")
+    }
+    r.text = text
     return r
   }
 
@@ -849,7 +951,7 @@ export class BlockContext implements PartialParse {
   /// Populate this.line with the content of the next line. Skip
   /// leading characters covered by composite blocks.
   readLine() {
-    let {line} = this, {text, end} = this.scanLine(this.absoluteLineStart)
+    let {line} = this, {text, end} = this.scanLine(this.absoluteLineStart, this.rangeI)
     this.absoluteLineEnd = end
     line.reset(text)
     for (; line.depth < this.stack.length; line.depth++) {
@@ -866,15 +968,14 @@ export class BlockContext implements PartialParse {
     }
   }
 
-  private lineChunkAt(pos: number) {
-    let next = this.input.chunk(pos), text
-    if (!this.input.lineChunks) {
-      let eol = next.indexOf("\n")
-      text = eol < 0 ? next : next.slice(0, eol)
-    } else {
-      text = next == "\n" ? "" : next
-    }
-    return pos + text.length > this.to ? text.slice(0, this.to - pos) : text
+  // The text of the line at `pos` up to the end of range `rangeI`.
+  private lineChunkAt(pos: number, rangeI: number) {
+    let end = Math.min(this.to, this.ranges[rangeI].to)
+    let next = this.input.chunk(pos)
+    if (pos + next.length > end) next = next.slice(0, end - pos)
+    if (this.input.lineChunks) return next == "\n" ? "" : next
+    let eol = next.indexOf("\n")
+    return eol < 0 ? next : next.slice(0, eol)
   }
 
   /// The end position of the previous line.
@@ -922,13 +1023,19 @@ export class BlockContext implements PartialParse {
   }
 
   private finish() {
+    // Reading the next line can extend an open block over it, but a
+    // stopped parse never processed that line.
+    for (let cx of this.stack) cx.end = Math.min(cx.end, this.prevLineEnd())
     while (this.stack.length > 1) this.finishContext()
     return this.addGaps(this.block.toTree(this.parser.nodeSet, this.lineStart))
   }
 
   private addGaps(tree: Tree) {
-    return this.ranges.length > 1 ?
-      injectGaps(this.ranges, 0, tree.topNode, this.ranges[0].from, this.reusePlaceholders) : tree
+    if (this.ranges.length == 1) return tree
+    // A parse that read all its text ends at the last range's end, past
+    // any empty ranges after the text.
+    let end = this.lineStart == this.rangeMap.toRelative(this.to) ? this.to : undefined
+    return injectGaps(this.ranges, 0, tree.topNode, this.ranges[0].from, this.reusePlaceholders, end)
   }
 
   /// @internal
@@ -955,12 +1062,12 @@ export class BlockContext implements PartialParse {
 
 function injectGaps(
   ranges: readonly {from: number, to: number}[], rangeI: number,
-  tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>
+  tree: SyntaxNode, offset: number, dummies: Map<Tree, Tree>, end?: number
 ): Tree {
   let rangeEnd = ranges[rangeI].to
-  let children = [], positions = [], start = tree.from + offset
+  let children: Tree[] = [], positions: number[] = [], start = tree.from + offset
   function movePastNext(upto: number, inclusive: boolean) {
-    while (inclusive ? upto >= rangeEnd : upto > rangeEnd) {
+    while (rangeI < ranges.length - 1 && (inclusive ? upto >= rangeEnd : upto > rangeEnd)) {
       let size = ranges[rangeI + 1].from - rangeEnd
       offset += size
       upto += size
@@ -968,22 +1075,43 @@ function injectGaps(
       rangeEnd = ranges[rangeI].to
     }
   }
-  for (let ch = tree.firstChild; ch; ch = ch.nextSibling) {
-    movePastNext(ch.from + offset, true)
-    let from = ch.from + offset, node, reuse = dummies.get(ch.tree!)
+  // Groups of children that cross no gap are kept whole; only the
+  // groups that cross one are opened.
+  let cur = tree.cursor(IterMode.IncludeAnonymous), depth = 0
+  if (cur.firstChild()) scan: for (;;) {
+    // A node starting at a range's end starts in the next range, unless
+    // it is empty: then it ends the range, as other node ends do.
+    movePastNext(cur.from + offset, cur.to > cur.from)
+    let crosses = cur.to + offset > rangeEnd
+    if (crosses && cur.type.isAnonymous && cur.firstChild()) {
+      depth++
+      continue
+    }
+    let from = cur.from + offset, node, reuse = cur.tree && dummies.get(cur.tree)
     if (reuse) {
       node = reuse
-    } else if (ch.to + offset > rangeEnd) {
-      node = injectGaps(ranges, rangeI, ch, offset, dummies)
-      movePastNext(ch.to + offset, false)
+    } else if (crosses) {
+      node = injectGaps(ranges, rangeI, cur.node, offset, dummies)
+      movePastNext(cur.to + offset, false)
     } else {
-      node = ch.toTree()
+      node = cur.tree || cur.node.toTree()
     }
     children.push(node)
     positions.push(from - start)
+    while (!cur.nextSibling()) {
+      if (!depth) break scan
+      cur.parent()
+      depth--
+    }
   }
   movePastNext(tree.to + offset, false)
-  return new Tree(tree.type, children, positions, tree.to + offset - start, tree.tree ? tree.tree.propValues : undefined)
+  let hash = children.find(ch => ch.prop(NodeProp.contextHash) != null)
+  let hashProp: [NodeProp<any>, any][] | undefined = hash && [[NodeProp.contextHash, hash.prop(NodeProp.contextHash)]]
+  let makeTree: MakeTree = (children, positions, length) =>
+    new Tree(NodeType.none, children, positions, length, hashProp)
+  if (isMixed(children)) ({children, positions} = groupRuns(children, positions, makeTree))
+  return new Tree(tree.type, children, positions, (end ?? tree.to + offset) - start, tree.tree ? tree.tree.propValues : undefined)
+    .balance({makeTree})
 }
 
 /// Used in the [configuration](#MarkdownConfig.defineNodes) to define
@@ -1135,6 +1263,22 @@ export interface MarkdownConfig {
 export type MarkdownExtension = MarkdownConfig | readonly MarkdownExtension[]
 
 /// A Markdown parser configuration.
+// Parsers expect sorted ranges that don't overlap. Ranges that overlap
+// or come out of order would send the line reader back over text it
+// already read, so they are parsed as their union.
+function unionOfRanges(ranges: readonly {from: number, to: number}[]) {
+  let ordered = true
+  for (let i = 1; i < ranges.length && ordered; i++) ordered = ranges[i].from >= ranges[i - 1].to
+  if (ordered) return ranges
+  let sorted = ranges.slice().sort((a, b) => a.from - b.from), union = [{from: sorted[0].from, to: sorted[0].to}]
+  for (let i = 1; i < sorted.length; i++) {
+    let last = union[union.length - 1], range = sorted[i]
+    if (range.from < last.to) last.to = Math.max(last.to, range.to)
+    else union.push({from: range.from, to: range.to})
+  }
+  return union
+}
+
 export class MarkdownParser extends Parser {
   /// @internal
   nodeTypes: {[name: string]: number} = Object.create(null)
@@ -1166,6 +1310,7 @@ export class MarkdownParser extends Parser {
   }
 
   createParse(input: Input, fragments: readonly TreeFragment[], ranges: readonly {from: number, to: number}[]): PartialParse {
+    ranges = unionOfRanges(ranges)
     let parse: PartialParse = new BlockContext(this, input, fragments, ranges)
     for (let w of this.wrappers) parse = w(parse, input, fragments, ranges)
     return parse
@@ -1441,6 +1586,23 @@ try { Punctuation = new RegExp("[\\p{S}|\\p{P}]", "u") } catch (_) {}
 const AutolinkURL = /(?:[a-z][-\w+.]+:[^\s>]+|[a-z\d.!#$%&'*+/=?^_`{|}~-]+@[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]{0,61}[a-z\d])?)*)>/iy
 const HTMLTagBody = /(?:\/[a-zA-Z][\w-]*\s*>|[a-zA-Z][\w-]*(\s+[a-zA-Z:_][\w-.:]*(?:\s*=\s*(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*\/?>)/y
 
+const AutolinkStop = /[\s>]/g
+
+// For each run of backticks in `text`, by start: the start of the next
+// run of the same length, or -1.
+function indexBacktickRuns(text: string) {
+  let next = new Map<number, number>(), lastOfSize = new Map<number, number>()
+  for (let pos = text.indexOf("`"); pos >= 0; pos = text.indexOf("`", pos)) {
+    let start = pos
+    while (text.charCodeAt(pos) == 96 /* '`' */) pos++
+    let prev = lastOfSize.get(pos - start)
+    if (prev != null) next.set(prev, start)
+    next.set(start, -1)
+    lastOfSize.set(pos - start, start)
+  }
+  return next
+}
+
 // The text a sticky regexp matches at `pos`, or null.
 function matchAt(re: RegExp, text: string, pos: number) {
   re.lastIndex = pos
@@ -1467,26 +1629,21 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96) return -1
     let pos = start + 1
     while (pos < cx.end && cx.char(pos) == 96) pos++
-    let size = pos - start, curSize = 0
-    for (; pos < cx.end; pos++) {
-      if (cx.char(pos) == 96) {
-        curSize++
-        if (curSize == size && cx.char(pos + 1) != 96)
-          return cx.append(elt(Type.InlineCode, start, pos + 1, [
-            elt(Type.CodeMark, start, start + size),
-            elt(Type.CodeMark, pos + 1 - size, pos + 1)
-          ]))
-      } else {
-        curSize = 0
-      }
-    }
-    return -1
+    let size = pos - start, close = cx.closingBacktickRun(start - cx.offset)
+    if (close < 0) return -1
+    let end = close + size + cx.offset
+    return cx.append(elt(Type.InlineCode, start, end, [
+      elt(Type.CodeMark, start, start + size),
+      elt(Type.CodeMark, end - size, end)
+    ]))
   },
 
   HTMLTag(cx, next, start) { // or URL
     if (next != 60 /* '<' */ || start == cx.end - 1) return -1
     let at = start + 1 - cx.offset, {text} = cx
-    let url = matchAt(AutolinkURL, text, at)
+    // Both branches of AutolinkURL end at the first whitespace or `>`
+    // after `at`, so they can only match when that character is `>`.
+    let url = text.charCodeAt(cx.firstMatchFrom(AutolinkStop, at)) == 62 /* '>' */ ? matchAt(AutolinkURL, text, at) : null
     if (url) {
       return cx.append(elt(Type.Autolink, start, start + 1 + url.length, [
         elt(Type.LinkMark, start, start + 1),
@@ -1532,8 +1689,15 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     if (next == 92 /* '\\' */ && cx.char(start + 1) == 10 /* '\n' */)
       return cx.append(elt(Type.HardBreak, start, start + 2))
     if (next == 32) {
-      let pos = start + 1
-      while (cx.char(pos) == 32) pos++
+      // Each run of spaces is scanned once; a later space in it ends
+      // where the run does.
+      if (!(cx.spaceRunFrom < start && start < cx.spaceRunTo)) {
+        let end = start + 1
+        while (cx.char(end) == 32) end++
+        cx.spaceRunFrom = start
+        cx.spaceRunTo = end
+      }
+      let pos = cx.spaceRunTo
       if (cx.char(pos) == 10 && pos >= start + 2)
         return cx.append(elt(Type.HardBreak, start, pos + 1))
     }
@@ -1577,12 +1741,12 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
   content.push(elt(Type.LinkMark, startPos - 1, startPos))
   if (next == 40 /* '(' */) {
     let pos = cx.skipSpace(startPos + 1)
-    let dest = parseURL(text, pos - cx.offset, cx.offset), title
+    let dest = parseURL(text, pos - cx.offset, cx.offset, cx), title
     if (dest) {
       pos = cx.skipSpace(dest.to)
       // The destination and title must be separated by whitespace
       if (pos != dest.to) {
-        title = parseLinkTitle(text, pos - cx.offset, cx.offset)
+        title = parseLinkTitle(text, pos - cx.offset, cx.offset, cx)
         if (title) pos = cx.skipSpace(title.to)
       }
     }
@@ -1607,7 +1771,7 @@ function finishLink(cx: InlineContext, content: Element[], type: Type, start: nu
 // when parsing fails otherwise (for use in the incremental link
 // reference parser).
 
-function parseURL(text: string, start: number, offset: number): null | false | Element {
+function parseURL(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
   if (next == 60 /* '<' */) {
     for (let pos = start + 1, esc = false; pos < text.length; pos++) {
@@ -1618,37 +1782,51 @@ function parseURL(text: string, start: number, offset: number): null | false | E
     }
     return null
   } else {
-    let depth = 0, pos = start
-    for (let escaped = false; pos < text.length; pos++) {
-      let ch = text.charCodeAt(pos)
-      if (space(ch)) {
-        break
-      } else if (escaped) {
-        escaped = false
-      } else if (ch == 40 /* '(' */) {
-        depth++
-      } else if (ch == 41 /* ')' */) {
-        if (!depth) break
-        depth--
-      } else if (ch == 92 /* '\\' */) {
-        escaped = true
-      }
-    }
+    let pos = cx ? cx.urlEnd(start) : urlEnd(text, start)
     return pos > start ? elt(Type.URL, start + offset, pos + offset) : pos == text.length ? null : false
   }
 }
 
-function parseLinkTitle(text: string, start: number, offset: number): null | false | Element {
+// Where a link destination starting at `start` ends: at the first
+// whitespace, or at a `)` that closes no `(` opened after `start`.
+function urlEnd(text: string, start: number) {
+  let depth = 0, pos = start
+  for (let escaped = false; pos < text.length; pos++) {
+    let ch = text.charCodeAt(pos)
+    if (space(ch)) {
+      break
+    } else if (escaped) {
+      escaped = false
+    } else if (ch == 40 /* '(' */) {
+      depth++
+    } else if (ch == 41 /* ')' */) {
+      if (!depth) break
+      depth--
+    } else if (ch == 92 /* '\\' */) {
+      escaped = true
+    }
+  }
+  return pos
+}
+
+function parseLinkTitle(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
   let next = text.charCodeAt(start)
   if (next != 39 && next != 34 && next != 40 /* '"\'(' */) return false
   let end = next == 40 ? 41 : next
-  for (let pos = start + 1, escaped = false; pos < text.length; pos++) {
-    let ch = text.charCodeAt(pos)
+  let close = cx ? cx.unescapedAfter(end, start + 1) : unescapedAfter(text, end, start + 1)
+  return close < 0 ? null : elt(Type.LinkTitle, start + offset, close + 1 + offset)
+}
+
+// The first `ch` at or after `from` that no backslash escapes, or -1.
+// `from` must not follow a backslash.
+function unescapedAfter(text: string, ch: number, from: number) {
+  for (let pos = from, escaped = false; pos < text.length; pos++) {
+    let next = text.charCodeAt(pos)
     if (escaped) escaped = false
-    else if (ch == end) return elt(Type.LinkTitle, start + offset, pos + 1 + offset)
-    else if (ch == 92 /* '\\' */) escaped = true
+    else if (next == ch) return pos
+    else if (next == 92 /* '\\' */) escaped = true
   }
-  return null
+  return -1
 }
 
 function parseLinkLabel(text: string, start: number, offset: number, requireNonWS: boolean): null | false | Element {
@@ -1677,6 +1855,11 @@ export class InlineContext {
   // Link starts below this index in `linkStarts` are already marked
   // invalid, so finishing a link only marks the ones above it.
   private linkStartsInvalidBelow = 0
+  /// @internal
+  /// The last run of spaces the hard break parser scanned.
+  spaceRunFrom = -1
+  /// @internal
+  spaceRunTo = -1
 
   /// @internal
   constructor(
@@ -1716,10 +1899,93 @@ export class InlineContext {
     return found < 0 ? -1 : found + closer.length
   }
 
+  // The last search per pattern for `firstMatchFrom`: from where, and
+  // what it found.
+  private searches = new Map<RegExp, {from: number, found: number}>()
+
+  /// @internal
+  /// The text-relative start of the first match of the global regexp
+  /// `re` at or after `from`, or the text's length. Whether `re`
+  /// matches at a position must not depend on where the search starts.
+  firstMatchFrom(re: RegExp, from: number) {
+    let last = this.searches.get(re)
+    if (last && last.from <= from && last.found >= from) return last.found
+    re.lastIndex = from
+    let m = re.exec(this.text), found = m ? m.index : this.text.length
+    this.searches.set(re, {from, found})
+    return found
+  }
+
+  // For each `(` a destination scan has passed: the `)` closing it, or
+  // the whitespace or text end that stopped the scan inside it.
+  private parenStops: Map<number, number> | null = null
+
+  /// @internal
+  /// The text-relative end of a link destination starting at `start`,
+  /// as `urlEnd` finds it. Each group in parentheses is scanned once
+  /// and jumped over by later scans.
+  urlEnd(start: number) {
+    let {text} = this, stops = this.parenStops || (this.parenStops = new Map)
+    let open: number[] = [], pos = start, escaped = false
+    for (; pos < text.length; pos++) {
+      let ch = text.charCodeAt(pos)
+      if (space(ch)) break
+      if (escaped) {
+        escaped = false
+      } else if (ch == 40 /* '(' */) {
+        let stop = stops.get(pos)
+        if (stop == null) open.push(pos)
+        else if (text.charCodeAt(stop) == 41 /* ')' */) pos = stop
+        else { pos = stop; break }
+      } else if (ch == 41 /* ')' */) {
+        if (!open.length) break
+        stops.set(open.pop()!, pos)
+      } else if (ch == 92 /* '\\' */) {
+        escaped = true
+      }
+    }
+    for (let o of open) stops.set(o, pos)
+    return pos
+  }
+
+  // The last search per character for `unescapedAfter`.
+  private unescapedSearches: {[ch: number]: {from: number, found: number}} = Object.create(null)
+
+  /// @internal
+  /// The text-relative position of the first `ch` at or after `from`
+  /// that no backslash escapes, or -1. `from` must not follow a
+  /// backslash, so every search agrees on which characters are escaped.
+  unescapedAfter(ch: number, from: number) {
+    let last = this.unescapedSearches[ch]
+    if (last && last.from <= from && (last.found < 0 || last.found >= from)) return last.found
+    let found = unescapedAfter(this.text, ch, from)
+    this.unescapedSearches[ch] = {from, found}
+    return found
+  }
+
+  // Each backtick run's closer, as `indexBacktickRuns` finds them.
+  // Built on the first code span search.
+  private backtickCloses: Map<number, number> | null = null
+
+  /// @internal
+  /// The text-relative start of the next run of as many backticks as
+  /// the run starting at the text-relative position `start`, or -1.
+  /// `start` must begin a run.
+  closingBacktickRun(start: number) {
+    let closes = this.backtickCloses || (this.backtickCloses = indexBacktickRuns(this.text))
+    let close = closes.get(start)
+    return close == null ? -1 : close
+  }
+
   /// @internal
   append(elt: Element | InlineDelimiter) {
-    if (elt instanceof InlineDelimiter && (elt.type == LinkStart || elt.type == ImageStart))
-      this.linkStarts.push(this.parts.length)
+    if (elt instanceof InlineDelimiter) {
+      if (elt.type == LinkStart || elt.type == ImageStart) this.linkStarts.push(this.parts.length)
+      // An emphasis closer that is only partly used leaves a delimiter
+      // behind the node it closes. The empty slot before it takes that
+      // node, so nothing after it has to shift.
+      else if (isEmphasis(elt) && (elt.side & Mark.Close)) this.parts.push(null)
+    }
     this.parts.push(elt)
     return elt.to
   }
@@ -1781,7 +2047,7 @@ export class InlineContext {
       let close = this.parts[i]
       if (!(close instanceof InlineDelimiter && close.type.resolve && (close.side & Mark.Close))) continue
 
-      let emp = close.type == EmphasisUnderscore || close.type == EmphasisAsterisk
+      let emp = isEmphasis(close)
       let closeSize = close.to - close.from
       let typeBottoms = bottoms.get(close.type)
       if (!typeBottoms) bottoms.set(close.type, typeBottoms = [from, from, from, from, from, from])
@@ -1824,8 +2090,10 @@ export class InlineContext {
       // If there are leftover emphasis marker characters, shrink the close/open markers. Otherwise, clear them.
       this.parts[j] = emp && open.from != start ? new InlineDelimiter(open.type, open.from, start, open.side, open.size) : null
       let keep = this.parts[i] = emp && close.to != end ? new InlineDelimiter(close.type, end, close.to, close.side, close.size) : null
-      // Insert the new element in this.parts
-      if (keep) this.parts.splice(i, 0, element)
+      // A kept closer has an empty slot before it: the one `append`
+      // reserved, or one cleared above, since the opener sits below it.
+      // The closer stays at `i`, so look at it again for another opener.
+      if (keep) this.parts[i-- - 1] = element
       else this.parts[i] = element
     }
 
@@ -1917,38 +2185,51 @@ function injectMarks(elements: readonly (Element | TreeElement)[], marks: Elemen
 // block ending three lines before an edit keeps its end, and reuse
 // may stop at the line break that ends the third line back. Earlier
 // than that, only a blank line is known to end a block.
-function lineBreakBack(from: number, to: number, input: Input) {
-  for (let pos = to, breaks = 0; pos > from;) {
-    let start = Math.max(from, pos - 256)
-    let chunk = input.read(start, pos)
-    for (let i = chunk.length - 1; i >= 0; i--)
-      if (chunk.charCodeAt(i) == 10 && ++breaks == 3) return start + i
-    pos = start
+//
+// Both searches read only the text inside the parse ranges, as the
+// parser joins it: a gap's line breaks are no lines to the parser.
+
+// Calls `f` on each character code of the parsed text in `from`..`to`,
+// last first, until it returns true. Returns that position, or -1.
+function scanBack(from: number, to: number, input: Input, rangeMap: RangeMap, f: (ch: number) => boolean) {
+  for (let part of rangeMap.partsBack(from, to)) {
+    for (let pos = part.to; pos > part.from;) {
+      let start = Math.max(part.from, pos - 256)
+      let chunk = input.read(start, pos)
+      for (let i = chunk.length - 1; i >= 0; i--) if (f(chunk.charCodeAt(i))) return start + i
+      pos = start
+    }
   }
-  return from
+  return -1
 }
 
-function findBlankLine(from: number, to: number, input: Input) {
-  for (let pos = to, inBlank = false; pos > from;) {
-    let start = Math.max(from, pos - 256)
-    let chunk = input.read(start, pos)
-    for (let i = chunk.length - 1; i >= 0; i--) {
-      let ch = chunk.charCodeAt(i)
-      if (ch == 10) {
-        if (inBlank) return start + i
-        inBlank = true
-      } else if (!space(ch) && ch != 62 /* '>' */) {
-        inBlank = false
-      }
+function lineBreakBack(from: number, to: number, input: Input, rangeMap: RangeMap) {
+  let breaks = 0
+  let found = scanBack(from, to, input, rangeMap, ch => ch == 10 && ++breaks == 3)
+  return found < 0 ? from : found
+}
+
+function findBlankLine(from: number, to: number, input: Input, rangeMap: RangeMap) {
+  let inBlank = false
+  let found = scanBack(from, to, input, rangeMap, ch => {
+    if (ch == 10) {
+      if (inBlank) return true
+      inBlank = true
+    } else if (!space(ch) && ch != 62 /* '>' */) {
+      inBlank = false
     }
-    pos = start
-  }
-  return from
+    return false
+  })
+  return found < 0 ? from : found
 }
 
 // These are blocks that can span blank lines, and should thus only be
 // reused if their next sibling is also being reused.
 const NotLast = [Type.CodeBlock, Type.ListItem, Type.OrderedList, Type.BulletList]
+
+function isEmphasis(delim: InlineDelimiter) {
+  return delim.type == EmphasisUnderscore || delim.type == EmphasisAsterisk
+}
 
 class FragmentCursor {
   // Index into fragment array
@@ -1960,7 +2241,8 @@ class FragmentCursor {
   // true, this points at the first block after `pos`.
   cursor: TreeCursor | null = null
 
-  constructor(readonly fragments: readonly TreeFragment[], readonly input: Input) {
+  constructor(readonly fragments: readonly TreeFragment[], readonly input: Input,
+              readonly rangeMap: RangeMap) {
     if (fragments.length) this.fragment = fragments[this.i++]
   }
 
@@ -1970,11 +2252,12 @@ class FragmentCursor {
     this.fragmentEnd = -1
   }
 
-  moveTo(pos: number, lineStart: number) {
+  moveTo(pos: number, lineStart: number, rangeI: number) {
     while (this.fragment && this.fragment.to <= pos) this.nextFragment()
-    if (!this.fragment || !this.coversLineBreakBefore(lineStart)) return false
-    if (this.fragmentEnd < 0) this.fragmentEnd = this.fragment.openEnd
-      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input), this.fragment.to, this.input)
+    if (!this.fragment || !this.coversLineBreakBefore(lineStart, rangeI)) return false
+    if (this.fragmentEnd < 0) this.fragmentEnd = this.openEnd()
+      ? findBlankLine(lineBreakBack(this.fragment.from, this.fragment.to, this.input, this.rangeMap),
+                      this.fragment.to, this.input, this.rangeMap)
       : this.fragment.to
 
     let c = this.cursor
@@ -1991,13 +2274,24 @@ class FragmentCursor {
     }
   }
 
+  // A fragment that is closed but ends before this parse does ended
+  // with the text the last parse read, not with its own content: the
+  // blocks at its end may continue in the text after it.
+  openEnd() {
+    let frag = this.fragment!, {ranges} = this.rangeMap
+    return frag.openEnd || frag.to < ranges[ranges.length - 1].to
+  }
+
   // The line break before the line must be shared, so that the line
   // starts a line in both documents, in the same container context.
-  // At the start of the document there is none, so the fragment must
-  // not have been cut open there.
-  coversLineBreakBefore(lineStart: number) {
-    let frag = this.fragment!
-    return lineStart ? frag.from <= lineStart - 1 : frag.from == 0 && !frag.openStart
+  // At the start of the parsed text there is none, so the fragment
+  // must not have been cut open there. A line starting a later range
+  // follows the line break that ends the range before it.
+  coversLineBreakBefore(lineStart: number, rangeI: number) {
+    let frag = this.fragment!, {ranges} = this.rangeMap
+    if (lineStart == ranges[0].from) return frag.from <= lineStart && !frag.openStart
+    let lineBreak = rangeI && lineStart == ranges[rangeI].from ? ranges[rangeI - 1].to - 1 : lineStart - 1
+    return frag.from <= lineBreak
   }
 
   matches(hash: number) {
@@ -2007,41 +2301,52 @@ class FragmentCursor {
   }
 
   takeNodes(cx: BlockContext) {
-    let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.fragment!.openEnd ? 1 : 0)
+    let cur = this.cursor!, off = this.fragment!.offset, fragEnd = this.fragmentEnd - (this.openEnd() ? 1 : 0)
     let start = cx.absoluteLineStart, end = start, blockI = cx.block.children.length
-    // Don't reuse anonymous nodes bigger than ¼ of the current
-    // block's size, to avoid creating lopsided trees.
-    let maxAnonSize = (cx.lineStart - cx.block.from) >> 2
     let prevEnd = end, prevI = blockI
     scan: for (;;) {
+      // Don't reuse anonymous nodes bigger than ¼ of the block before
+      // them, to avoid creating lopsided trees. The limit grows as nodes
+      // are taken, so a long run is taken in a few large groups.
+      let pos = cx.rangeMap.toRelative(cur.from - off)
       if (cur.to - off > Math.min(fragEnd, cx.to) ||
-          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > maxAnonSize || !canStopAfterLastChild(cur.tree))) {
+          cur.type.isAnonymous && cur.tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(cur.tree) < 0)) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
-      let pos = toRelative(cur.from - off, cx.ranges)
-      if (cur.to - off <= cx.ranges[cx.rangeI].to) { // Fits in current range
+      if (cur.to - off <= cx.ranges[cx.rangeMap.rangeAt(cur.from - off)].to) { // Crosses no gap
         cx.addNode(cur.tree!, pos)
       } else {
-        let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], 0, cx.block.hashProp)
+        // The placeholder spans the node's text without the gaps, so
+        // the block holding it ends after it.
+        let length = cx.rangeMap.toRelative(cur.to - off) - pos
+        let dummy = new Tree(cx.parser.nodeSet.types[Type.Paragraph], [], [], length, cx.block.hashProp)
         cx.reusePlaceholders.set(dummy, cur.tree!)
         cx.addNode(dummy, pos)
       }
       // Taken content must always end in a block, because incremental
       // parsing happens on block boundaries. Never stop directly
       // after an indented code block, since those can continue after
-      // any number of blank lines.
+      // any number of blank lines. Only stop at a line break: a block
+      // inside a quote can end at the `>` of a `> ` line, and resuming
+      // there would read the rest of that line as an empty line. A
+      // range end is not a line break, since the line continues in the
+      // next range. A group of nodes follows the rule for the block
+      // it ends with, so a run of list items is taken whole. A stop
+      // must lie past the line, so a fragment whose offset is wrong
+      // can't move the parse backwards.
       if (cur.type.isAnonymous || cur.type.is("Block")) {
-        // We checked earlier that anon nodes end in a block after
-        // which we can stop reuse.
-        if (cur.type.isAnonymous || NotLast.indexOf(cur.type.id) < 0) {
-          end = prevEnd = cur.to - off
+        let blockEnd = cur.to - off, last = cur.type.isAnonymous ? lastBlockType(cur.tree!) : cur.type.id
+        let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
+          this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
+        if (NotLast.indexOf(last) < 0 && atLineEnd) {
+          end = prevEnd = blockEnd
           blockI = prevI = cx.block.children.length
         } else {
           end = prevEnd
           blockI = prevI
-          if (cur.type.id == Type.ListItem) {
-            prevEnd = cur.to - off
+          if (last == Type.ListItem && atLineEnd) {
+            prevEnd = blockEnd
             prevI = cx.block.children.length
           }
         }
@@ -2059,25 +2364,15 @@ class FragmentCursor {
   }
 }
 
-function canStopAfterLastChild(tree: Tree) {
+// The type of the block a group of nodes ends with, or -1 when it
+// ends in something else.
+function lastBlockType(tree: Tree) {
   while (tree.type.isAnonymous) {
     let last = tree.children[tree.children.length - 1]
     if (last instanceof Tree) tree = last
-    else return false
+    else return -1
   }
-  return tree.type.is("Block") && NotLast.indexOf(tree.type.id) < 0
-}
-
-// Convert an input-stream-relative position to a
-// Markdown-doc-relative position by subtracting the size of all input
-// gaps before `abs`.
-function toRelative(abs: number, ranges: readonly {from: number, to: number}[]) {
-  let pos = abs
-  for (let i = 1; i < ranges.length; i++) {
-    let gapFrom = ranges[i - 1].to, gapTo = ranges[i].from
-    if (gapFrom < abs) pos -= gapTo - gapFrom
-  }
-  return pos
+  return tree.type.is("Block") ? tree.type.id : -1
 }
 
 const markdownHighlighting = styleTags({

@@ -2,18 +2,38 @@
 
 A drop-in copy of [@lezer/markdown](https://code.haverbeke.berlin/lezer/markdown).
 Inline parsing takes linear time in the length of a paragraph, and incremental
-parses always match a fresh parse.
+parses always match a fresh parse, with or without parse ranges.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, inline HTML and emphasis closers; exact incremental reuse; tight lists reused above an edit |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit; long lists reused in groups |
 
 ## What changed
 
 - **Links.** `LinkEnd` scanned every earlier inline part for the innermost `[`,
   then walked them all again to mark outer `[` invalid. `InlineContext` now keeps
   the indices of its link starts.
-- **Autolinks.** `hasOpenLink` reads the same index instead of scanning.
+- **Autolinks.** `hasOpenLink` reads the same index instead of scanning. Each
+  `<` ran the `<scheme:…>` regexp to the next whitespace. The regexp can match
+  only where the first whitespace or `>` after the `<` is a `>`, and a cached
+  search finds that character.
+- **Link destinations and titles.** Each `](` scanned to the next whitespace,
+  and each title opened by `(` scanned to the end of the paragraph. A
+  destination scan records where each `(` group ends so later scans jump over
+  it, and title closers are found with a cached search.
+- **Code spans.** Each backtick run searched forward for a run of its own
+  length. One pass on the first search links each run to the next run of the
+  same length, so each later search is one lookup.
+- **GFM autolinks.** The `Autolink` extension rescanned a URL's tail once for
+  each trailing `)` and each trailing entity, checked every domain part for an
+  underscore, and searched to the end of the paragraph for a `]` after each URL
+  inside an open `[`. A URL ending in `;` searched back to the paragraph's start
+  for an `&`. A URL starting inside a domain rejected for an underscore read
+  that domain again. It now counts the parentheses once, reads back only over
+  the characters an entity can hold, looks only at the last two domain parts,
+  skips URL starts inside a rejected domain, and finds `]` with a cached
+  search. Inside an open `[`, a URL that stops at a bracket skips stripping its
+  tail, since a bracket is never stripped.
 - **Inline HTML.** Each `<` copied the rest of the paragraph, and an unclosed
   `<!--`, `<?`, `<![CDATA[` or `<!X` searched to its end once per opener. Sticky
   regexps match in place, and closers are found with a cached `indexOf`.
@@ -23,25 +43,59 @@ parses always match a fresh parse.
 - **Incremental reuse.** A block is reused only after a line break that both
   documents share. Upstream reused a block after an edit at position 0, or
   after a line break inserted inside a list item, and kept an indented code
-  block that a fresh parse does not produce.
+  block that a fresh parse does not produce. Reuse also stops only at a line
+  break: a list item in a quote can end at the `>` of a `> ` line, and resuming
+  there read the rest of that line as an empty line and closed the quote.
+- **Parse ranges.** Upstream crashed or misplaced nodes when the parse ranges
+  have gaps: a line break at a range end was counted though the line continues
+  in the next range, reuse before a gap skipped the range check, a node reused
+  across a gap had no length, an empty node at the end of the last range moved
+  past it, and the reuse margins counted lines inside gaps. A line that crosses
+  a gap was resumed from the wrong position after reuse, and the look at the
+  next line ignored the ranges. Each line also walked every range, so a parse
+  over many ranges took time in lines times ranges, and a line crossing many
+  ranges searched to its end once per range. Range lookups are now binary
+  searches, and each range's part of a line is read once. An empty node at a
+  range's end moved past the gap after it and stretched its parent across the
+  gap; it now stays in the range it ends. When the last range was empty, the
+  tree ended at the end of the last text, so its fragment ended before an edit
+  in that range and the edit never cut it; the tree now ends at the last
+  range's end. A node that crosses a gap was
+  rebuilt with all its children in one flat list, so a parse with a gap in a
+  long list reused its items one at a time. The rebuilt children are now
+  grouped and balanced.
+- **Long lists.** Reuse took the items of a list one at a time, so a key in a
+  list cost time in the number of items. A run of items is now taken in the
+  groups the tree already holds, each at most a quarter the size of the list
+  before it. A group mixing reused groups with new nodes hid its depth from
+  balancing and nested deeper on every edit, so new nodes are grouped before
+  balancing. After thousands of appends the tree is at most three levels
+  deeper than a fresh parse.
+- **Stopped parses.** Reading the next line can extend an open block, such as
+  a quote, over that line. A parse stopped before processing the line kept the
+  extended end, so its tree claimed text it never parsed. Open blocks now end at
+  the last line the parse processed.
 - **Reuse above an edit.** Since 1.8.2 a block above an edit is reused only up
   to the last blank line, so a key in a tight list reparsed every item above
   it. A block's end depends on the next line, which may peek one line further,
   so blocks ending three lines above the edit are reused again.
 
-The parse output is unchanged. Random documents were compared node by node,
-with positions, against the published 1.8.3.
+Without parse ranges, the parse output is unchanged. Random documents were
+compared node by node, with positions, against the published 1.8.3. With parse
+ranges, the output differs where 1.8.3 crashed or misplaced nodes, and a tree
+whose last range is empty ends at that range's end.
 
 `pnpm bench`, Apple M-series, Node 26, against the published 1.8.3:
 
 | case | upstream 1.8.3 (ms) | this package (ms) |
 |---|---:|---:|
-| key in a 100 KB paragraph | 26.1 | 13.7 |
-| key in a 1 MB paragraph | 1,384 | 140 |
-| 16,000 links in one paragraph | 500 | 31 |
-| 16,000 unclosed `<!--` | 283 | 20 |
-| 16,000 unclosed `<?` | 385 | 16 |
-| 16,000 unopened `a*` | 518 | 8 |
+| key in a 100 KB paragraph | 28.1 | 13.6 |
+| key in a 1 MB paragraph | 1,481 | 158 |
+| key in a 50,000-item list | 166 | 0.8 |
+| 16,000 links in one paragraph | 522 | 33 |
+| 16,000 unclosed `<!--` | 284 | 20 |
+| 16,000 unclosed `<?` | 386 | 16 |
+| 16,000 unopened `a*` | 554 | 7 |
 
 A key in a paragraph still reparses that whole paragraph: the paragraph is the
 unit of inline parsing.
@@ -83,6 +137,24 @@ git fetch upstream
 git merge upstream/main   # keep this package's name and version in package.json
 pnpm test
 ```
+
+## Release
+
+A version is published once and can never be replaced.
+
+1. Bump `version` in `package.json` and add a CHANGELOG entry, then merge to `main`.
+2. Tag the tip of `main` and push the tag:
+
+   ```bash
+   git tag v1.0.1 && git push origin v1.0.1
+   ```
+
+   `.github/workflows/publish.yml` runs the tests, checks that the tag is the tip of `main` and matches the version, checks the tarball with `bin/check-pack.mjs`, and publishes through npm trusted publishing.
+
+The first version is published by hand, because npm configures a trusted publisher only for a package that exists:
+
+1. `npm login`, then `npm publish` from `main`.
+2. On npmjs.com, in the package's settings, add a trusted publisher: GitHub Actions, repository `getlatentic/lezer-markdown`, workflow `publish.yml`, with `npm publish` allowed. A trusted publisher expires after 2 days without a successful publish.
 
 ---
 

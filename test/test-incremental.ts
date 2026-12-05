@@ -1,6 +1,6 @@
 import {Tree, TreeFragment, IterMode} from "@lezer/common"
 import ist from "ist"
-import {parser, GFM} from "../dist/index.js"
+import {parser, GFM, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -57,6 +57,18 @@ class State {
     return new State(doc, tree, TreeFragment.addTree(tree, fragments))
   }
 }
+
+// Adds an empty block at the end of a line holding only `!`.
+const emptyAtEnd = parser.configure({
+  defineNodes: [{name: "Empty", block: true}],
+  parseBlock: [{name: "Empty", parse(cx, line) {
+    if (line.text.slice(line.pos) != "!") return false
+    let end = cx.lineStart + line.text.length
+    cx.addElement(cx.elt("Empty", end, end))
+    cx.nextLine()
+    return true
+  }}]
+})
 
 let _state1: State | null = null, state1 = () => _state1 || (_state1 = State.start(doc1))
 
@@ -252,6 +264,24 @@ The first X *y* X<
     ist(em.to, 57)
   })
 
+  it("joins a line with the next range when its line break is in a gap", () => {
+    let tree = parser.parse("a\nb", [], [{from: 0, to: 1}, {from: 2, to: 3}])
+    ist(tree.toString(), "Document(Paragraph)")
+    ist(tree.length, 3)
+    ist(tree.topNode.firstChild!.to, 3)
+    ist(parser.parse(">\ni", [], [{from: 0, to: 1}, {from: 2, to: 3}]).toString(), "Document(Blockquote(QuoteMark,Paragraph))")
+  })
+
+  it("places an empty node at the end of the last range", () => {
+    let nodes = (doc: string, ranges: {from: number, to: number}[]) => {
+      let out: string[] = []
+      emptyAtEnd.parse(doc, [], ranges).iterate({enter: n => { out.push(`${n.name}:${n.from}-${n.to}`) }})
+      return out.join(" ")
+    }
+    ist(nodes("> \n!", [{from: 0, to: 2}, {from: 3, to: 4}]), "Document:0-4 Blockquote:0-4 QuoteMark:0-1 Empty:4-4")
+    ist(nodes("- X!", [{from: 0, to: 2}, {from: 3, to: 4}]), "Document:0-4 BulletList:0-4 ListItem:0-4 ListMark:0-1 Empty:4-4")
+  })
+
   it("can reuse nodes at the end of the document", () => {
     let doc = `* List item
 
@@ -280,6 +310,182 @@ function foo() {
     ist(p.to, 8)
   })
 
+  // Parse `doc` in `ranges`, insert `insert` at `at`, and compare an
+  // incremental parse with a fresh one over the shifted ranges. A ranged
+  // parse returns a tree that starts at the first range, so its fragment
+  // is offset by that position, as `parseMixed` builds it.
+  function rangedChange(p: typeof parser, doc: string, ranges: {from: number, to: number}[], at: number, insert: string) {
+    let doc2 = doc.slice(0, at) + insert + doc.slice(at)
+    let ranges2 = ranges.map(r => ({from: r.from > at ? r.from + insert.length : r.from, to: r.to >= at ? r.to + insert.length : r.to}))
+    let tree = p.parse(doc, [], ranges), start = ranges[0].from
+    let fragments = TreeFragment.applyChanges([new TreeFragment(start, start + tree.length, tree, -start)],
+                                              [{fromA: at, toA: at, fromB: at, toB: at + insert.length}], 0)
+    compareTree(p.parse(doc2, fragments, ranges2), p.parse(doc2, [], ranges2))
+  }
+
+  it("places the lines after a gap correctly when reuse stops before it", () => {
+    rangedChange(parser, "a\n\n\n# \na", [{from: 0, to: 2}, {from: 3, to: 8}], 6, "===")
+  })
+
+  it("stays inside the last range after reusing a block before a gap", () => {
+    rangedChange(parser, ">\n\n\n", [{from: 0, to: 2}, {from: 3, to: 4}], 4, "x")
+  })
+
+  it("counts only the lines inside the ranges when reusing above an edit", () => {
+    rangedChange(parser, "> \n> \na\n\n\n\n# a\na", [{from: 0, to: 8}, {from: 11, to: 16}], 12, "x")
+  })
+
+  it("ends a block after a reused child that crosses a gap", () => {
+    rangedChange(parser, ">\n><i=\nb", [{from: 0, to: 3}, {from: 4, to: 5}, {from: 6, to: 8}], 1, "")
+    rangedChange(parser, "\n1.a\n    )", [{from: 1, to: 3}, {from: 4, to: 6}, {from: 7, to: 10}], 0, "- ")
+    rangedChange(parser, "\n>\na\n=", [{from: 0, to: 2}, {from: 3, to: 6}], 0, "> ")
+  })
+
+  it("requires the shared line break before a line that starts a range", () => {
+    rangedChange(parser, "\n> a\n    a\na\n|-|-|\n===", [{from: 4, to: 9}, {from: 16, to: 20}], 9, "\n")
+  })
+
+  // Ranges start and end anywhere, mid-line included, and edits land
+  // anywhere, in gaps included.
+  it("reuses from the line's content when the line crosses a gap before it", () => {
+    rangedChange(parser, ">\n  y\n>a", [{from: 0, to: 4}, {from: 6, to: 8}], 1, " ")
+    rangedChange(parser, "x> \n  y\n>a", [{from: 1, to: 6}, {from: 8, to: 10}], 1, "")
+  })
+
+  it("peeks at the next line through the ranges", () => {
+    let gfm = parser.configure(GFM)
+    ist(gfm.parse("p\na|b\nX|-|-|", [], [{from: 0, to: 6}, {from: 7, to: 12}]).toString(),
+        gfm.parse("p\na|b\n|-|-|").toString())
+    let doc = "- a\n|-|-|\n---\n```\n1. a\n~~~", ranges = [{from: 0, to: 6}, {from: 7, to: 11}, {from: 13, to: 15}]
+    ist(gfm.parse(doc, [], ranges).toString(), gfm.parse(ranges.map(r => doc.slice(r.from, r.to)).join("")).toString())
+  })
+
+  // The `> ` line's `>` ends the first range, and the line continues after
+  // the gap. The list item ends at that `>`, and the gap's line break is no
+  // line end for the parser.
+  it("doesn't stop reuse at a range end that splits a line", () => {
+    rangedChange(parser, "> - b\n> - a\n>\n \n> - c", [{from: 0, to: 13}, {from: 14, to: 21}], 5, "x")
+  })
+
+  // A ranged parse reads the ranges' text joined together, so it must give
+  // the tree of that joined text with positions mapped back. A node's start
+  // at a range boundary lies in the next range, its end in the one before.
+  it("keeps an empty node at a range's end inside that range", () => {
+    let tree = emptyAtEnd.parse("> X!Y\n", [], [{from: 0, to: 2}, {from: 3, to: 4}, {from: 5, to: 6}]), nodes: string[] = []
+    tree.iterate({enter: n => { nodes.push(`${n.name}:${n.from}-${n.to}`) }})
+    ist(nodes.join(" "), "Document:0-6 Blockquote:0-4 QuoteMark:0-1 Empty:4-4")
+  })
+
+  it("keeps a node that crosses a gap balanced", () => {
+    let depth = (tree: Tree): number => tree.children.reduce((d, ch) => Math.max(d, ch instanceof Tree ? depth(ch) : 1), 0) + 1
+    let width = (tree: Tree): number => tree.children.reduce((w, ch) => Math.max(w, ch instanceof Tree ? width(ch) : 0), tree.children.length)
+    let doc = "para\n\n".repeat(5000), gap = doc.length >> 1
+    let tree = parser.parse(doc, [], [{from: 0, to: gap}, {from: gap + 1, to: doc.length}]), fresh = parser.parse(doc)
+    ist(width(tree), 16, "<=")
+    ist(depth(tree), depth(fresh) + 1, "<=")
+  })
+
+  it("reuses nodes past a gap as they are when the parse has several ranges", () => {
+    let doc = "para\n\n".repeat(60) + "x", a = 5 * 6 + 1, b = 40 * 6 + 1
+    let ranges = [{from: 0, to: a}, {from: a + 1, to: b}, {from: b + 1, to: doc.length}]
+    let tree = parser.parse(doc, [], ranges), at = doc.length, doc2 = doc + "\n- y"
+    let ranges2 = ranges.map(r => ({from: r.from, to: r.to == at ? doc2.length : r.to}))
+    let fragments = TreeFragment.applyChanges([new TreeFragment(0, tree.length, tree, 0)], [{fromA: at, toA: at, fromB: at, toB: doc2.length}])
+    ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
+  })
+
+  it("ends the tree at the end of an empty last range", () => {
+    let doc = "#" + "a".repeat(200) + "\n#", ranges = [{from: 1, to: 202}, {from: 203, to: 203}]
+    let tree = parser.parse(doc, [], ranges)
+    ist(tree.length, 203 - 1)
+    let fragments = TreeFragment.applyChanges([new TreeFragment(1, 1 + tree.length, tree, -1)], [{fromA: 203, toA: 203, fromB: 203, toB: 204}])
+    let doc2 = doc + "b", ranges2 = [{from: 1, to: 202}, {from: 203, to: 204}]
+    ist(parser.parse(doc2, fragments, ranges2).toString(), parser.parse(doc2, [], ranges2).toString())
+  })
+
+  it("ends a stopped parse's blocks at the last line it read", () => {
+    let doc = "|\n> \n> a\n", parse = parser.startParse(doc), tree: Tree | null
+    parse.stopAt(4)
+    while (!(tree = parse.advance())) {}
+    ist(tree.topNode.getChild("Blockquote")!.to, 4)
+    ist(tree.length, parse.parsedPos, "<=")
+    ist(parser.parse(doc, TreeFragment.addTree(tree, [], true)).toString(), parser.parse(doc).toString())
+  })
+
+  it("reparses past a closed fragment that ends where the last parse ended", () => {
+    for (let [doc, oldTo] of [["a\nb\n===", 3], ["<div>\nb\n```\n", 7], ["> a\nb\nc", 3]] as const) {
+      let old = parser.parse(doc, [], [{from: 0, to: oldTo}])
+      ist(parser.parse(doc, TreeFragment.addTree(old)).toString(), parser.parse(doc).toString())
+    }
+  })
+
+  it("reparses Markdown nested in a fence whose opening grows", () => {
+    let outer = parser.configure(parseCode({codeParser: () => parser}))
+    let doc = "```md\nx\n\n<div>\n```\n", doc2 = "`" + doc
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(outer.parse(doc)), [{fromA: 0, toA: 0, fromB: 0, toB: 1}])
+    let at = doc2.indexOf("```\n", 4) + 1
+    ist(outer.parse(doc2, fragments).resolveInner(at, 1).name, outer.parse(doc2).resolveInner(at, 1).name)
+  })
+
+  it("parses random ranges as their joined text", () => {
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+      seed = run
+      let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
+      let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
+      let ranges: {from: number, to: number}[] = []
+      for (let i = 0; i < cuts.length; i += 2)
+        if (cuts[i + 1] > cuts[i] && (!ranges.length || cuts[i] > ranges[ranges.length - 1].to)) ranges.push({from: cuts[i], to: cuts[i + 1]})
+      if (!ranges.length) continue
+      let starts: number[] = [], ends: number[] = [], text = ""
+      for (let r of ranges) {
+        for (let pos = r.from; pos < r.to; pos++) { starts.push(pos); ends.push(pos) }
+        ends[ends.length - 1] = r.to - 1
+        text += doc.slice(r.from, r.to)
+      }
+      let start = (rel: number) => rel < starts.length ? starts[rel] : ranges[ranges.length - 1].to
+      let end = (rel: number) => rel ? ends[rel - 1] + 1 : ranges[0].from
+      let expected: string[] = [], actual: string[] = []
+      p.parse(text).iterate({enter: n => {
+        expected.push(`${n.name}:${n.from == n.to ? end(n.from) : start(n.from)}-${end(n.to)}`)
+      }})
+      let base = ranges[0].from
+      p.parse(doc, [], ranges).iterate({enter: n => { actual.push(`${n.name}:${n.from + base}-${n.to + base}`) }})
+      ist(actual.join(" "), expected.join(" "))
+    }
+  }).timeout(30000)
+
+  it("matches a fresh parse after random edits in random ranges", () => {
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
+    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+      seed = run
+      let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
+      let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
+      let ranges: {from: number, to: number}[] = []
+      for (let i = 0; i < cuts.length; i += 2)
+        if (cuts[i + 1] > cuts[i] && (!ranges.length || cuts[i] > ranges[ranges.length - 1].to)) ranges.push({from: cuts[i], to: cuts[i + 1]})
+      if (!ranges.length) continue
+      let at = random(doc.length + 1), insert = inserts[random(inserts.length)]
+      try { rangedChange(p, doc, ranges, at, insert) }
+      catch (e) { throw new Error(`Run ${run}: ${JSON.stringify(doc)} ${JSON.stringify(ranges)} at ${at} ${JSON.stringify(insert)}\n${(e as Error).message}`) }
+    }
+  }).timeout(30000)
+
   it("can reuse anonymous grouping nodes", () => {
     let state = State.start("blah\n\n".repeat(100))
     let anonNodes = new Set<Tree>()
@@ -302,6 +508,17 @@ function foo() {
     let state = State.start("")
     for (let i = 0; i < 100; i++) state = state.update([{from: state.doc.length, insert: "abc\n\n"}])
     ist(depth(state.tree), 6, "<")
+  })
+
+  it("keeps a list's tree about as deep as a fresh parse over many appends", () => {
+    let depth = (tree: Tree): number => tree.children.reduce((d, ch) => Math.max(d, ch instanceof Tree ? depth(ch) : 1), 0) + 1
+    let doc = Array.from({length: 200}, (_, i) => `- item ${i}`).join("\n"), tree = parser.parse(doc)
+    for (let i = 0; i < 1000; i++) {
+      let at = doc.length
+      doc += "\n- new"
+      tree = parser.parse(doc, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: doc.length}]))
+    }
+    ist(depth(tree), depth(parser.parse(doc)) + 3, "<=")
   })
 
   it("doesn't get confused by lookahead from an extension", () => {
@@ -328,6 +545,23 @@ function foo() {
     ist(tree2.toString(), parser.parse(doc2).toString())
   })
 
+  // A list item in a quote ends at the `>` of a following `> ` line, before
+  // its trailing space. Reuse must not stop there: the parser would read the
+  // rest of that line as an empty line and close the quote.
+  it("doesn't stop reuse in the middle of a quoted blank line", () => {
+    let doc = "> - b\n> - a\n> \n> - c", doc2 = "> - bx\n> - a\n> \n> - c"
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                                             [{fromA: 5, toA: 5, fromB: 5, toB: 6}]))
+    compareTree(tree2, parser.parse(doc2))
+  })
+
+  it("doesn't stop reuse in the middle of a quoted blank line when reusing up to the edit", () => {
+    let doc = ">+\n>+ *\n> \n>+\n>\n~\n]\n", doc2 = doc + "|"
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                                             [{fromA: doc.length, toA: doc.length, fromB: doc.length, toB: doc2.length}], 0))
+    compareTree(tree2, parser.parse(doc2))
+  })
+
   it("reuses the items before an edit in a tight list", () => {
     let doc = "- top\n" + Array.from({length: 2000}, (_, i) => `  - item ${i} with *some* text\n`).join("")
     let tree = parser.parse(doc), at = doc.indexOf("\n", doc.length >> 1)
@@ -346,7 +580,7 @@ function foo() {
   it("matches a fresh parse after random edits", () => {
     let p = parser.configure(GFM)
     let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "~~~", "---", "===",
-                  "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\"]
+                  "|a|b|\n|-|-|\n", "[l]: /u\n", "[l]", "*", "**", "`", "<div>", "  ", "\t", "- [ ] ", "\\", "> \n"]
     let seed = 0
     // mulberry32: an LCG's low bits repeat with a short period
     let random = (n: number) => {
@@ -366,12 +600,67 @@ function foo() {
         let next = doc.slice(0, from) + insert + doc.slice(to)
         fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}], 2)
         tree = p.parse(next, fragments)
-        let fresh = p.parse(next).toString()
-        if (tree.toString() != fresh)
-          throw new Error(`Run ${run}: ${JSON.stringify(doc)}, ${from}-${to} to ${JSON.stringify(insert)}\n${tree}\n${fresh}`)
+        try { compareTree(tree, p.parse(next)) }
+        catch (e) { throw new Error(`Run ${run}: ${JSON.stringify(doc)}, ${from}-${to} to ${JSON.stringify(insert)}\n${(e as Error).message}`) }
         doc = next
         fragments = TreeFragment.addTree(tree, fragments)
       }
     }
+  }).timeout(30000)
+
+  // CodeMirror applies every edit since the last parse to the fragments before
+  // parsing again, so a fragment can be cut several times between parses.
+  // @lezer/common before 1.5.6 marked a re-cut fragment closed and this failed.
+  it("matches a fresh parse when several edits reach the fragments before a parse", () => {
+    let p = parser.configure(GFM)
+    let pieces = ["    ", "- ", "* ", "1. ", "> ", "# ", "\n", "\n\n", "x", "word ", "```", "---", "===",
+                  "[x]: /x\n", "[x]", "*", "`", "  ", "para text\n", "> \n"]
+    let seed = 0
+    let random = (n: number) => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    for (let run = 1; run <= 1000; run++) {
+      seed = run
+      let doc = ""
+      for (let i = 6 + random(20); i > 0; i--) doc += pieces[random(pieces.length)]
+      let fragments = TreeFragment.addTree(p.parse(doc))
+      for (let step = 0; step < 12; step++) {
+        for (let edits = 1 + random(3); edits > 0; edits--) {
+          let from = random(doc.length + 1), to = Math.min(doc.length, from + (random(3) ? 0 : random(6)))
+          let insert = random(3) ? pieces[random(pieces.length)] : ""
+          doc = doc.slice(0, from) + insert + doc.slice(to)
+          fragments = TreeFragment.applyChanges(fragments, [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
+        }
+        let tree = p.parse(doc, fragments)
+        try { compareTree(tree, p.parse(doc)) }
+        catch (e) { throw new Error(`Run ${run}, step ${step}: ${JSON.stringify(doc)}\n${(e as Error).message}`) }
+        fragments = TreeFragment.addTree(tree, fragments)
+      }
+    }
+  }).timeout(30000)
+
+  it("parses `>` and a tab alike when they open a quote and when they continue one", () => {
+    let doc = "\n>\t e\n>>", doc2 = ">" + doc
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: 0, toA: 0, fromB: 0, toB: 1}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    ist(parser.parse(">\t e").toString(), "Document(Blockquote(QuoteMark,Paragraph))")
+  })
+
+  it("finishes when a fragment's offset points the wrong way", () => {
+    let doc = ">\t>  \t- \t\n1.\t*>\n \n\n> -     \n \t\t-\t\n ```) \t\t- i", ranges = [{from: 14, to: 16}, {from: 43, to: 45}]
+    let tree = parser.parse(doc, [], ranges)
+    let parse = parser.startParse(doc, [new TreeFragment(14, 14 + tree.length, tree, 14)], ranges), steps = 0
+    while (!parse.advance()) if (++steps > 1000) throw new Error("No progress at " + parse.parsedPos)
+  })
+
+  it("parses overlapping and unordered ranges as their union", () => {
+    let doc = "```\n\nx\n\n# h\n", union = [{from: 0, to: 6}, {from: 7, to: doc.length}]
+    for (let ranges of [[{from: 0, to: 6}, {from: 0, to: 6}, {from: 7, to: doc.length}],
+                        [{from: 0, to: 4}, {from: 2, to: 6}, {from: 7, to: doc.length}],
+                        [{from: 7, to: doc.length}, {from: 0, to: 6}]])
+      compareTree(parser.parse(doc, [], ranges), parser.parse(doc, [], union))
   })
 })

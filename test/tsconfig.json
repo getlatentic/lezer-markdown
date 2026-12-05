@@ -6,7 +6,9 @@
     "strict": true,
     "target": "es6",
     "newLine": "lf",
-    "moduleResolution": "node"
+    "moduleResolution": "node",
+    "types": ["mocha", "node"],
+    "noEmit": true
   },
   "include": ["*.ts"]
 }

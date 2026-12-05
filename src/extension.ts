@@ -165,8 +165,9 @@ export const TaskList: MarkdownConfig = {
 }
 
 const autolinkRE = /(www\.)|(https?:\/\/)|([\w.+-]{1,100}@)|(mailto:|xmpp:)/gy
-const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?(\/[^\s<]*)?/gy
-const lastTwoDomainWords = /[\w-]+\.[\w-]+($|[/:])/
+const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?/y
+const urlPathStop = /[\s<]/g
+const entityRE = /^&(?:#\d+|#x[a-f\d]+|\w+);$/
 const emailRE = /[\w.+-]+@[\w-]+(\.[\w.-]+)+/gy
 const xmppResourceRE = /\/[a-zA-Z\d@.]+/gy
 
@@ -176,22 +177,87 @@ function count(str: string, from: number, to: number, ch: string) {
   return result
 }
 
-function autolinkURLEnd(text: string, from: number) {
+// The last domain each inline context rejected.
+const rejectedDomains = new WeakMap<InlineContext, {from: number, to: number}>()
+
+// The end of the domain and path of a URL whose domain starts at
+// `from`, before trailing punctuation is stripped, or -1 when the
+// domain is not one GFM links.
+function urlRawEnd(cx: InlineContext, from: number) {
+  // A domain starting after a dot inside a rejected domain ends where
+  // that one does, with the same last two words, so it is rejected too.
+  let rejected = rejectedDomains.get(cx)
+  if (rejected && from > rejected.from && from < rejected.to && cx.text[from - 1] == ".") return -1
   urlRE.lastIndex = from
-  let m = urlRE.exec(text)
-  if (!m || lastTwoDomainWords.exec(m[0])![0].indexOf("_") > -1) return -1
+  let m = urlRE.exec(cx.text)
+  if (!m) return -1
+  // The domain's last two words may not hold an underscore.
+  let domain = m[2] ? m[0].slice(0, m[0].length - m[2].length) : m[0]
+  if (domain.slice(domain.lastIndexOf(".", domain.lastIndexOf(".") - 1) + 1).indexOf("_") > -1) {
+    rejectedDomains.set(cx, {from, to: from + m[0].length})
+    return -1
+  }
   let end = from + m[0].length
+  return cx.text[end] == "/" ? cx.firstMatchFrom(urlPathStop, end) : end
+}
+
+// The end of a URL from `from` to `end` once its trailing punctuation,
+// unmatched closing parentheses and entities are stripped. Each step
+// looks only at what it removes, apart from one count of the
+// parentheses, so this takes time in the URL's length.
+function stripURLTail(text: string, from: number, end: number) {
+  let opens = -1, closes = -1, amp
   for (;;) {
-    let last = text[end - 1], m
-    if (/[?!.,:*_~]/.test(last) ||
-        last == ")" && count(text, from, end, ")") > count(text, from, end, "("))
+    let last = text[end - 1]
+    if (/[?!.,:*_~]/.test(last)) {
       end--
-    else if (last == ";" && (m = /&(?:#\d+|#x[a-f\d]+|\w+);$/.exec(text.slice(from, end))))
-      end = from + m.index
-    else
+    } else if (last == ")") {
+      if (opens < 0) { opens = count(text, from, end, "("); closes = count(text, from, end, ")") }
+      if (closes <= opens) break
+      end--
+      closes--
+    } else if (last == ";" && (amp = entityStart(text, from, end)) >= 0) {
+      end = amp
+    } else {
       break
+    }
   }
   return end
+}
+
+// The start of the entity ending at `end`, at or after `from`, or -1.
+// An entity holds only word characters and `#` between `&` and `;`.
+function entityStart(text: string, from: number, end: number) {
+  let pos = end - 1
+  while (pos > from && /[\w#]/.test(text[pos - 1])) pos--
+  return pos > from && text[pos - 1] == "&" && entityRE.test(text.slice(pos - 1, end)) ? pos - 1 : -1
+}
+
+// The end of a URL starting at `start`, with its domain at `from`,
+// inside an open link: the URL stops at the first bracket it does not
+// close. A bracket can't be stripped from the tail, so when the URL
+// stops at one inside its raw end, the tail needn't be stripped.
+function urlInLinkEnd(cx: InlineContext, start: number, from: number, raw: number) {
+  let end = bracketedPrefixEnd(cx, start, raw)
+  return end < raw ? end : bracketedPrefixEnd(cx, start, stripURLTail(cx.text, from, raw))
+}
+
+// The end of the longest prefix of `from`..`to` whose brackets come in
+// `[…]` pairs.
+function bracketedPrefixEnd(cx: InlineContext, from: number, to: number) {
+  let pos = from
+  while (pos < to) {
+    let ch = cx.text.charCodeAt(pos)
+    if (ch == 93 /* ']' */) break
+    if (ch == 91 /* '[' */) {
+      let close = cx.closerAfter("]", pos + 1)
+      if (close < 0 || close > to) break
+      pos = close
+    } else {
+      pos++
+    }
+  }
+  return pos
 }
 
 function autolinkEmailEnd(text: string, from: number) {
@@ -215,11 +281,8 @@ export const Autolink: MarkdownConfig = {
       let m = autolinkRE.exec(cx.text), end = -1
       if (!m) return -1
       if (m[1] || m[2]) { // www., http://
-        end = autolinkURLEnd(cx.text, pos + m[0].length)
-        if (end > -1 && cx.hasOpenLink) {
-          let noBracket = /([^\[\]]|\[[^\]]*\])*/.exec(cx.text.slice(pos, end))
-          end = pos + noBracket![0].length
-        }
+        let from = pos + m[0].length, raw = urlRawEnd(cx, from)
+        if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(cx.text, from, raw)
       } else if (m[3]) { // email address
         end = autolinkEmailEnd(cx.text, pos)
       } else { // mailto:/xmpp:
