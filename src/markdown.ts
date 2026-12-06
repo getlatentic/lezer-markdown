@@ -3,8 +3,9 @@ import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, Node
 export {Element, DelimiterType} from "./elements"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
 import {RangeMap} from "./ranges"
+import {Matcher} from "./emphasis"
 import {Buffer, Element, TreeElement, holdsTree, elt, Mark, DelimiterType, EmphasisUnderscore,
-        EmphasisAsterisk, LinkStart, ImageStart, isLinkStart, InlineDelimiter, Part, mayBeReached, isEmphasis} from "./elements"
+        EmphasisAsterisk, LinkStart, ImageStart, isLinkStart, InlineDelimiter, Part, mayBeReached} from "./elements"
 import {tokenChunks, TokenChunk, settledLines, looksUpMatchedProp, parsedBy, OldParagraph, ReusableChunks, UsableChunk} from "./paragraphreuse"
 
 class CompositeBlock {
@@ -1641,6 +1642,10 @@ export class MarkdownParser extends Parser {
     return found
   }
 
+  /// @internal
+  /// `getNodeType`, bound to this parser.
+  readonly nodeTypeID = (name: string) => this.getNodeType(name)
+
   /// Parse the given piece of inline text at the given offset,
   /// returning an array of [`Element`](#Element) objects representing
   /// the inline content.
@@ -2488,10 +2493,6 @@ export class InlineContext {
   append(elt: Element | InlineDelimiter) {
     if (elt instanceof InlineDelimiter) {
       if (isLinkStart(elt.type)) this.linkStarts.push(this.parts.length)
-      // An emphasis closer that is only partly used leaves a delimiter
-      // behind the node it closes. The empty slot before it takes that
-      // node, so nothing after it has to shift.
-      else if (isEmphasis(elt) && (elt.side & Mark.Close)) this.parts.push(null)
       if ((elt.side & Mark.Open) && !elt.type.resolve && !isLinkStart(elt.type)) this.scopeOpeners.push(this.parts.length)
       if (elt.type.resolve && (elt.side == Mark.Open || elt.side == Mark.Close)) this.countOpener(elt.type, elt.side == Mark.Open)
       this.noteOpener(elt)
@@ -2569,88 +2570,18 @@ export class InlineContext {
     return this.append(elt)
   }
 
-  /// Resolve markers between this.parts.length and from, wrapping matched markers in the
-  /// appropriate node and updating the content of this.parts. @internal
+  /// @internal
+  /// Match the delimiters in the parts from index `from` on, and
+  /// return the elements that gives.
   resolveMarkers(from: number) {
-    this.matchDelimiters(from, from, new Map)
-    return this.elementsFrom(from)
+    return this.match(from).finish()
   }
 
-  // Match the closers from index `closersFrom` on with openers at or
-  // above `floor`, wrapping each pair in its node. Returns the types of
-  // the closers that found no opener. Whether an opener
-  // matches a closer depends only on the closer's type, whether it can
-  // also open, and its size modulo three. When no opener matches, later
-  // closers with the same key need not look below where that search
-  // ended, since openers are only ever removed: `bottoms` keeps those
-  // floors, and carries them across calls over the same parts.
-  private matchDelimiters(closersFrom: number, floor: number, bottoms: Map<DelimiterType, number[]>) {
-    let failed: DelimiterType[] = []
-    // Scan forward, looking for closing tokens
-    for (let i = closersFrom; i < this.parts.length; i++) {
-      let close = this.parts[i]
-      if (!(close instanceof InlineDelimiter && close.type.resolve && (close.side & Mark.Close))) continue
-
-      let emp = isEmphasis(close)
-      let closeSize = close.to - close.from
-      let typeBottoms = bottoms.get(close.type)
-      if (!typeBottoms) bottoms.set(close.type, typeBottoms = [floor, floor, floor, floor, floor, floor])
-      let key = (close.side & Mark.Open ? 3 : 0) + close.size % 3
-      let open: InlineDelimiter | undefined, j = i - 1
-      // Continue scanning for a matching opening token
-      for (; j >= typeBottoms[key]; j--) {
-        let part = this.parts[j]
-        if (part instanceof InlineDelimiter && (part.side & Mark.Open) && part.type == close.type &&
-            // Ignore emphasis delimiters where the character count doesn't match
-            !(emp && ((close.side & Mark.Open) || (part.side & Mark.Close)) &&
-              (part.size + close.size) % 3 == 0 && (part.size % 3 || close.size % 3))) {
-          open = part
-          break
-        }
-      }
-      if (!open) {
-        typeBottoms[key] = i
-        if (!failed.includes(close.type)) failed.push(close.type)
-        continue
-      }
-      let type = close.type.resolve, content = []
-      let start = open.from, end = close.to
-      // Emphasis marker effect depends on the character count. Size consumed is minimum of the two
-      // markers.
-      if (emp) {
-        let size = Math.min(2, open.to - open.from, closeSize)
-        start = open.to - size
-        end = close.from + size
-        type = size == 1 ? "Emphasis" : "StrongEmphasis"
-      }
-      // Move the covered region into content, optionally adding marker nodes
-      if (open.type.mark) content.push(this.elt(open.type.mark, start, open.to))
-      for (let k = j + 1; k < i; k++) {
-        if (this.parts[k] instanceof Element) content.push(this.parts[k] as Element)
-        this.parts[k] = null
-      }
-      if (close.type.mark) content.push(this.elt(close.type.mark, close.from, end))
-      let element = this.elt(type, start, end, content)
-      // If there are leftover emphasis marker characters, shrink the close/open markers. Otherwise, clear them.
-      this.parts[j] = emp && open.from != start ? new InlineDelimiter(open.type, open.from, start, open.side, open.size) : null
-      let keep = this.parts[i] = emp && close.to != end ? new InlineDelimiter(close.type, end, close.to, close.side, close.size) : null
-      // A kept closer has an empty slot before it: the one `append`
-      // reserved, or one cleared above, since the opener sits below it.
-      // The closer stays at `i`, so look at it again for another opener.
-      if (keep) this.parts[i-- - 1] = element
-      else this.parts[i] = element
-    }
-    return failed
-  }
-
-  // The elements in `parts` from index `from` on.
-  private elementsFrom(from: number) {
-    let result = []
-    for (let i = from; i < this.parts.length; i++) {
-      let part = this.parts[i]
-      if (part instanceof Element) result.push(part)
-    }
-    return result
+  // A matcher that was given the parts from index `from` on.
+  private match(from: number) {
+    let matcher = new Matcher(this.parser.nodeTypeID)
+    for (let i = from; i < this.parts.length; i++) matcher.add(this.parts[i])
+    return matcher
   }
 
   /// Find an opening delimiter of the given type. Returns `null` if
@@ -2832,12 +2763,11 @@ export class InlineContext {
   private collapsing() { return this.collapse && !this.looksUpMatched }
 
   // Whether the parts from index `from` on hold one that a later part
-  // may reach (see `mayBeReached`). With `unmatchedOnly`, count only
-  // those that matching at the end leaves as they are.
-  private holdsReachable(from: number, unmatchedOnly: boolean) {
+  // may reach (see `mayBeReached`) and that matching leaves as it is.
+  private holdsUnmatchable(from: number) {
     for (let i = from; i < this.parts.length; i++) {
       let part = this.parts[i]
-      if (part instanceof InlineDelimiter && mayBeReached(part) && !(unmatchedOnly && part.type.resolve)) return true
+      if (part instanceof InlineDelimiter && mayBeReached(part) && !part.type.resolve) return true
     }
     return false
   }
@@ -2849,19 +2779,19 @@ export class InlineContext {
   // the types of those closers, or null when it didn't.
   private collapseParts(part: number, start: number, end: number): readonly DelimiterType[] | null {
     // Checking the parts matching won't change first spares matching.
-    if (part == this.parts.length || this.holdsReachable(part, true)) return null
+    if (part == this.parts.length || this.holdsUnmatchable(part)) return null
     let tokens = this.parts.slice(part), hides = hiddenOpeners(tokens)
     // A chunk joined to this one may have become one tree element
     // already. Its elements are needed to build one from both, and it
     // stays as it was if this one doesn't become one.
     this.expandChunks(part)
-    let unmatched = this.matchDelimiters(part, part, new Map)
-    if (this.holdsReachable(part, false) || unmatched.some(type => this.openBelow.get(type))) {
+    let matcher = this.match(part), unmatched = matcher.failed
+    if (matcher.open || unmatched.some(type => this.openBelow.get(type))) {
       this.parts.length = part
       for (let token of tokens) this.parts.push(token)
       return null
     }
-    let elements = this.elementsFrom(part)
+    let elements = matcher.finish()
     let tree = new Buffer(this.parser.nodeSet).writeElements(elements, -start).finish(Type.None, end - start)
     this.parts.length = part
     this.parts.push(new ChunkElement(tree, start, holdsTree(elements) ? elements : null, start, hides))
