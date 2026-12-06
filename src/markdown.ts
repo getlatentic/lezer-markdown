@@ -2977,31 +2977,32 @@ export class InlineContext {
   // parser looked up an opener matched at the end.
   private collapsing() { return this.collapse && !this.looksUpMatched }
 
-  // Make the parts from index `part` on, which span `start` to `end`,
-  // one tree element, when nothing later can reach them: they hold no
-  // link start, no opener is left open after matching, and a closer
-  // that found no opener there finds none open in the chunks before
-  // either. Returns the types of those closers, or null when it didn't.
-  // Whether the parts from `part` on hold an opener that matching at
-  // the end can't close, or a link start, even one a nested link made
-  // invalid: a later `]` still takes it.
-  private holdsUnmatchable(part: number) {
-    for (let i = part; i < this.parts.length; i++) {
-      let token = this.parts[i]
-      if (token instanceof InlineDelimiter && (isLinkStart(token.type) || (token.side & Mark.Open) && !token.type.resolve)) return true
+  // Whether the parts from index `from` on hold one that a later part
+  // may reach (see `mayBeReached`). With `unmatchedOnly`, count only
+  // those that matching at the end leaves as they are.
+  private holdsReachable(from: number, unmatchedOnly: boolean) {
+    for (let i = from; i < this.parts.length; i++) {
+      let part = this.parts[i]
+      if (part instanceof InlineDelimiter && mayBeReached(part) && !(unmatchedOnly && part.type.resolve)) return true
     }
     return false
   }
 
+  // Make the parts from index `part` on, which span `start` to `end`,
+  // one tree element, when nothing later can reach them: after matching
+  // they hold no part a later one may reach, and a closer that found no
+  // opener there finds none open in the chunks before either. Returns
+  // the types of those closers, or null when it didn't.
   private collapseParts(part: number, start: number, end: number): readonly DelimiterType[] | null {
-    if (part == this.parts.length || this.holdsUnmatchable(part)) return null
+    // Checking the parts matching won't change first spares matching.
+    if (part == this.parts.length || this.holdsReachable(part, true)) return null
     let tokens = this.parts.slice(part), hides = hiddenOpeners(tokens)
     // A chunk joined to this one may have become one tree element
     // already. Its elements are needed to build one from both, and it
     // stays as it was if this one doesn't become one.
     this.expandChunks(part)
     let unmatched = this.matchDelimiters(part, part, new Map)
-    if (!this.nothingOpenFrom(part) || unmatched.some(type => this.openBelow.get(type))) {
+    if (this.holdsReachable(part, false) || unmatched.some(type => this.openBelow.get(type))) {
       this.parts.length = part
       for (let token of tokens) this.parts.push(token)
       return null
@@ -3014,16 +3015,6 @@ export class InlineContext {
     this.firstScopeOpener = Math.min(this.firstScopeOpener, this.scopeOpeners.length)
     this.holdsCollapsed = true
     return unmatched
-  }
-
-  // Whether matching left no opener in the parts from index `from` on.
-  // A closer left there can't take a later opener.
-  private nothingOpenFrom(from: number) {
-    for (let i = from; i < this.parts.length; i++) {
-      let part = this.parts[i]
-      if (part instanceof InlineDelimiter && (part.side & Mark.Open)) return false
-    }
-    return true
   }
 
   // The types of the openers matched at the end in the parts from index
@@ -3186,6 +3177,14 @@ function addRead(reads: PartRead[], read: PartRead) {
 // starting there depends on below it.
 function readsBelow(reads: readonly PartRead[], part: number) {
   return reads.filter(read => read.at < part)
+}
+
+// Whether a later part may reach `delim`: an opener a closer or a
+// lookup may take, or a link start, even one a nested link made
+// invalid, since a later `]` still takes it. A closer can't take a
+// later opener.
+function mayBeReached(delim: InlineDelimiter) {
+  return isLinkStart(delim.type) || (delim.side & Mark.Open) > 0
 }
 
 function isEmphasis(delim: InlineDelimiter) {
