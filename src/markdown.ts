@@ -1487,7 +1487,6 @@ export interface MarkdownConfig {
 /// nested arrays of [config](#MarkdownConfig) objects.
 export type MarkdownExtension = MarkdownConfig | readonly MarkdownExtension[]
 
-/// A Markdown parser configuration.
 // Parsers expect sorted ranges that don't overlap. Ranges that overlap
 // or come out of order would send the line reader back over text it
 // already read, so they are parsed as their union.
@@ -1504,6 +1503,7 @@ function unionOfRanges(ranges: readonly {from: number, to: number}[]) {
   return union
 }
 
+/// A Markdown parser configuration.
 export class MarkdownParser extends Parser {
   /// @internal
   nodeTypes: {[name: string]: number} = Object.create(null)

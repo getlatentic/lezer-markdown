@@ -708,19 +708,25 @@ block parsing</a>.</p>
 </dt>
 
 <dd><p>Inline parsing functions get access to this context, and use it to
-read the content and emit syntax nodes.</p>
+read the content and emit syntax nodes. A long paragraph is parsed
+in chunks that a later parse reuses by the text each call read, so
+a parser should not keep what it read in one call for a later one.</p>
 <dl><dt id="user-content-inlinecontext.parser">
   <code><strong><a href="#user-content-inlinecontext.parser">parser</a></strong>: <a href="#user-content-markdownparser">MarkdownParser</a></code></dt>
 
 <dd><p>The parser that is being used.</p>
-</dd><dt id="user-content-inlinecontext.text">
-  <code><strong><a href="#user-content-inlinecontext.text">text</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
-
-<dd><p>The text of this inline section.</p>
 </dd><dt id="user-content-inlinecontext.offset">
   <code><strong><a href="#user-content-inlinecontext.offset">offset</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
-<dd><p>The starting offset of the section in the document.</p>
+<dd><p>The starting offset of the section in the document. A parser that
+reads it is taken to depend on where the section starts.</p>
+</dd><dt id="user-content-inlinecontext.text">
+  <code><strong><a href="#user-content-inlinecontext.text">text</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
+
+<dd><p>The text of this inline section. A parser that reads it directly
+is taken to depend on all of it, so the parse of a long paragraph
+can't reuse its earlier work around that parser's matches. Prefer
+<a href="#user-content-inlinecontext.char"><code>char</code></a> and <a href="#user-content-inlinecontext.slice"><code>slice</code></a>.</p>
 </dd><dt id="user-content-inlinecontext.char">
   <code><strong><a href="#user-content-inlinecontext.char">char</a></strong>(<a id="user-content-inlinecontext.char^pos" href="#user-content-inlinecontext.char^pos">pos</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>) → <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
@@ -729,7 +735,8 @@ position.</p>
 </dd><dt id="user-content-inlinecontext.end">
   <code><strong><a href="#user-content-inlinecontext.end">end</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
-<dd><p>The position of the end of this inline section.</p>
+<dd><p>The position of the end of this inline section. A parser that
+reads it is taken to depend on where the section ends.</p>
 </dd><dt id="user-content-inlinecontext.slice">
   <code><strong><a href="#user-content-inlinecontext.slice">slice</a></strong>(<a id="user-content-inlinecontext.slice^from" href="#user-content-inlinecontext.slice^from">from</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>, <a id="user-content-inlinecontext.slice^to" href="#user-content-inlinecontext.slice^to">to</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>) → <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
 
