@@ -1739,12 +1739,8 @@ interface ParsedChunk {
   // The span of text its parse read, as `InlineContext` records it.
   readonly readFrom: number
   readonly readTo: number
-  readonly needsNoOpener: readonly DelimiterType[]
-  readonly unmatchedClosers: readonly DelimiterType[]
-  readonly needsNoLinkStart: boolean
-  // The lowest index of a link start its parse only checked was open,
-  // or `NoPart`.
-  readonly linkStartSeen: number
+  // What its parse asked about the parts below it.
+  readonly reads: readonly PartRead[]
   readonly invalidatesLinkStarts: boolean
   readonly tokens: readonly Part[]
   readonly base: number
@@ -1786,8 +1782,7 @@ function chunkTree(chunks: readonly ParsedChunk[], elements: readonly Element[],
   let stored = chunks.map((chunk): TokenChunk => ({
     from: chunk.from - from, length: chunk.to - chunk.from,
     back: chunk.from - chunk.readFrom, ahead: chunk.readTo - chunk.from,
-    needsNoOpener: chunk.needsNoOpener, unmatchedClosers: chunk.unmatchedClosers,
-    needsNoLinkStart: chunk.needsNoLinkStart, needsLinkStart: chunk.linkStartSeen < chunk.part,
+    reads: chunk.reads.map(({what, type, found}): BelowRead => ({what, type, found})),
     invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens: chunk.tokens, base: chunk.base,
     collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups
   }))
@@ -2411,21 +2406,14 @@ export class InlineContext {
   // The lowest index below `chunkPart` an operation used, or -1. The
   // chunk holding that part and those after it then become one.
   private reached = -1
-  // What the chunk depended on below it, besides parts it used: the
-  // types of opener a search found none of, that no link start was
-  // open, that one was (at this index or above), and whether it marked
-  // the link starts below invalid.
-  private needsNoOpener: DelimiterType[] = []
-  // The types of the closers that found no opener in the chunk when it,
-  // or a chunk joined to it, became one tree element. No chunk below may
-  // leave an opener of those types open.
-  private unmatchedClosers: DelimiterType[] = []
+  // What the chunk's parse asked about the parts below it, with the
+  // answers (see `BelowRead`), and whether it marked the link starts
+  // below invalid.
+  private reads: PartRead[] = []
+  private invalidatesLinkStarts = false
   // For each type matched at the end, how many of the finished chunks
   // leave an opener of it open.
   private openBelow = new Map<DelimiterType, number>()
-  private needsNoLinkStart = false
-  private linkStartSeen = NoPart
-  private invalidatesLinkStarts = false
   /// @internal
   /// Whether a chunk whose parts nothing later can reach may become one
   /// tree element (see `endChunk`).
@@ -2689,7 +2677,7 @@ export class InlineContext {
   /// The index in `parts` of the innermost link or image start, or -1.
   lastLinkStart() {
     let i = this.topLinkStart()
-    if (i < 0) this.needsNoLinkStart = true
+    this.read(Below.LinkStart, null, i)
     return i
   }
 
@@ -2719,10 +2707,7 @@ export class InlineContext {
   /// Returns true when there is an unmatched link or image opening
   /// token before the current position.
   get hasOpenLink() {
-    let i = this.topLinkStart()
-    if (i < 0) this.needsNoLinkStart = true
-    else if (i < this.linkStartSeen) this.linkStartSeen = i
-    return i > -1
+    return this.lastLinkStart() > -1
   }
 
   /// Add an inline element. Returns the end of the element.
@@ -2834,11 +2819,12 @@ export class InlineContext {
         // Found below the chunk without chunks becoming tree elements,
         // the opener may be one they would hide.
         if (type.resolve && i < this.chunkPart && !this.collapse) this.looksUpMatched = true
+        this.read(Below.Opener, type, i)
         this.useOpener(i)
         return i
       }
     }
-    if (below && !this.needsNoOpener.includes(type)) this.needsNoOpener.push(type)
+    if (below) this.read(Below.Opener, type, -1)
     return null
   }
 
@@ -2902,10 +2888,8 @@ export class InlineContext {
     this.chunkStart = this.readFrom = this.readTo = pos
     this.chunkPart = this.parts.length
     this.reached = -1
-    this.needsNoLinkStart = this.invalidatesLinkStarts = this.joinedCollapsed = false
-    this.needsNoOpener = []
-    this.unmatchedClosers = []
-    this.linkStartSeen = NoPart
+    this.invalidatesLinkStarts = this.joinedCollapsed = false
+    this.reads = []
     this.chunkOpeners.clear()
     this.openInChunk = 0
   }
@@ -2931,12 +2915,9 @@ export class InlineContext {
     this.chunkStart = chunk.from
     this.chunkPart = chunk.part
     this.markRead(chunk.readFrom, chunk.readTo)
-    if (chunk.needsNoLinkStart) this.needsNoLinkStart = true
-    for (let type of chunk.needsNoOpener) if (!this.needsNoOpener.includes(type)) this.needsNoOpener.push(type)
-    for (let type of chunk.unmatchedClosers) if (!this.unmatchedClosers.includes(type)) this.unmatchedClosers.push(type)
+    for (let read of chunk.reads) addRead(this.reads, read)
     if (chunk.invalidatesLinkStarts) this.invalidatesLinkStarts = true
     if (chunk.collapsed) this.joinedCollapsed = true
-    this.linkStartSeen = Math.min(this.linkStartSeen, chunk.linkStartSeen)
   }
 
   /// @internal
@@ -2983,11 +2964,9 @@ export class InlineContext {
   endChunk(pos: number): ParsedChunk {
     let start = this.chunkStart, part = this.chunkPart
     let collapsing = this.collapsing(), unmatched = collapsing ? this.collapseParts(part, start, pos) : null
-    for (let type of unmatched || []) if (!this.unmatchedClosers.includes(type)) this.unmatchedClosers.push(type)
+    for (let type of unmatched || []) this.read(Below.LeftOpen, type, -1)
     let chunk = {from: start, to: pos, part, readFrom: this.readFrom, readTo: this.readTo,
-                 needsNoOpener: this.needsNoOpener, unmatchedClosers: this.unmatchedClosers,
-                 needsNoLinkStart: this.needsNoLinkStart, linkStartSeen: this.linkStartSeen,
-                 invalidatesLinkStarts: this.invalidatesLinkStarts, tokens: this.parts.slice(part), base: start,
+                 reads: readsBelow(this.reads, part), invalidatesLinkStarts: this.invalidatesLinkStarts, tokens: this.parts.slice(part), base: start,
                  collapsed: !!unmatched || this.joinedCollapsed, keptForLookups: !collapsing,
                  openTypes: this.openTypesFrom(part), old: null}
     this.countOpenBelow(chunk, 1)
@@ -3065,6 +3044,23 @@ export class InlineContext {
     for (let type of chunk.openTypes) this.openBelow.set(type, (this.openBelow.get(type) || 0) + by)
   }
 
+  // Record that the parse asked `what` (of `type`) about the parts and
+  // got the part at index `at`, or none when it is -1.
+  private read(what: Below, type: DelimiterType | null, at: number) {
+    addRead(this.reads, {what, type, found: at > -1, at})
+  }
+
+  // The index of the part that answers `read` for the parts so far, or
+  // -1 when none does. `top` is the innermost link start. Openers are
+  // only known by type, which may lie as low as the first part.
+  private answer(read: BelowRead, top: number) {
+    switch (read.what) {
+      case Below.Opener: return this.openerTypes.has(read.type!) ? 0 : -1
+      case Below.LinkStart: return top
+      case Below.LeftOpen: return this.openBelow.get(read.type!) ? 0 : -1
+    }
+  }
+
   /// @internal
   /// Take the old token chunk `usable` as the chunk starting here, when
   /// what it required of the link starts below still holds: add its
@@ -3074,9 +3070,13 @@ export class InlineContext {
   /// chunk, or null.
   take(usable: UsableChunk): ParsedChunk | null {
     let {chunk, from} = usable, top = this.topLinkStart()
-    if (top < 0 ? chunk.needsLinkStart : chunk.needsNoLinkStart) return null
-    if (chunk.needsNoOpener.some(type => this.openerTypes.has(type as DelimiterType)) ||
-        chunk.unmatchedClosers.some(type => this.openBelow.get(type as DelimiterType))) return null
+    // Only this parser stores token chunks, so their reads name its types.
+    let reads: PartRead[] = []
+    for (let read of chunk.reads as readonly BelowRead[]) {
+      let at = this.answer(read, top)
+      if ((at > -1) != read.found) return null
+      reads.push({what: read.what, type: read.type, found: read.found, at})
+    }
     if (chunk.collapsed && !this.collapse) return null
     if (chunk.collapsed) this.holdsCollapsed = true
     if (chunk.invalidatesLinkStarts) this.invalidateOuterLinkStarts()
@@ -3090,10 +3090,7 @@ export class InlineContext {
       this.parts.push(token && by ? token.shifted(by) : token)
     }
     let taken: ParsedChunk = {
-      from, to, part, readFrom: from - chunk.back, readTo: from + chunk.ahead,
-      needsNoOpener: chunk.needsNoOpener as readonly DelimiterType[],
-      unmatchedClosers: chunk.unmatchedClosers as readonly DelimiterType[],
-      needsNoLinkStart: chunk.needsNoLinkStart, linkStartSeen: chunk.needsLinkStart ? top : NoPart,
+      from, to, part, readFrom: from - chunk.back, readTo: from + chunk.ahead, reads,
       invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens, base: chunk.base,
       collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups, openTypes: [], old: usable
     }
@@ -3101,8 +3098,9 @@ export class InlineContext {
     // become one tree element now, and its group a new tree.
     if (chunk.keptForLookups && this.collapsing()) {
       let unmatched = this.collapseParts(part, from, to)
-      taken = {...taken, tokens: this.parts.slice(part), base: from, collapsed: !!unmatched,
-               unmatchedClosers: unmatched || taken.unmatchedClosers, keptForLookups: false, old: null}
+      if (unmatched) reads = reads.concat(unmatched.map(type => ({what: Below.LeftOpen, type, found: false, at: -1})))
+      taken = {...taken, tokens: this.parts.slice(part), base: from, collapsed: !!unmatched, reads,
+               keptForLookups: false, old: null}
     }
     taken = {...taken, openTypes: this.openTypesFrom(part)}
     this.countOpenBelow(taken, 1)
@@ -3154,11 +3152,41 @@ function injectMarks(elements: readonly Element[], marks: readonly Element[]): r
 // A chunk that ends within `MinChunk` of an old chunk start runs on to it.
 const ChunkSize = 2048, ChunkedFrom = 4 * ChunkSize, MinChunk = ChunkSize / 4
 
-// Above any part index. A small integer, not Infinity: V8 stores a
-// field that only ever holds small integers unboxed, and a field that
-// switches to a double changes the shape of every InlineContext, so
-// each inline parser's access to it turns polymorphic.
-const NoPart = 0x3fffffff
+// What a parse can ask about the parts below the chunk it tokenizes,
+// besides using one of them: whether an opener of a type is open,
+// whether a link start is, and whether a finished chunk leaves an
+// opener of a type matched at the end open.
+const enum Below { Opener, LinkStart, LeftOpen }
+
+interface BelowRead {
+  readonly what: Below
+  readonly type: DelimiterType | null
+  readonly found: boolean
+}
+
+// A read with the index of the part that answered it, or -1.
+interface PartRead extends BelowRead {
+  readonly at: number
+}
+
+// Add `read` to `reads`, which hold one entry per question and answer:
+// the one with the lowest index, which stays a read below a chunk the
+// longest.
+function addRead(reads: PartRead[], read: PartRead) {
+  for (let i = 0; i < reads.length; i++) {
+    let r = reads[i]
+    if (r.what != read.what || r.type != read.type || r.found != read.found) continue
+    if (read.at < r.at) reads[i] = read
+    return
+  }
+  reads.push(read)
+}
+
+// The reads a part from index `part` on didn't answer: what a chunk
+// starting there depends on below it.
+function readsBelow(reads: readonly PartRead[], part: number) {
+  return reads.filter(read => read.at < part)
+}
 
 function isEmphasis(delim: InlineDelimiter) {
   return delim.type == EmphasisUnderscore || delim.type == EmphasisAsterisk

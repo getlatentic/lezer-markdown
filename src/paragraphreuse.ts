@@ -19,16 +19,9 @@ export interface TokenChunk {
   /// character past it.
   readonly back: number
   readonly ahead: number
-  /// The types of opener a search in the chunk found none of below it,
-  /// which none of the parts below may hold.
-  readonly needsNoOpener: readonly object[]
-  /// The types of the closers that found no opener in the chunk when it
-  /// became one tree element, which no chunk below may leave open.
-  readonly unmatchedClosers: readonly object[]
-  /// Whether the parse required that no link start, or at least one,
-  /// was open below the chunk when it started.
-  readonly needsNoLinkStart: boolean
-  readonly needsLinkStart: boolean
+  /// What the parse asked about the parts below the chunk, and whether
+  /// a part answered. Taking the chunk requires the same answers.
+  readonly reads: readonly {readonly what: number, readonly type: object | null, readonly found: boolean}[]
   /// Whether the parse marked the link starts below it invalid, as a
   /// link does to the link starts before it.
   readonly invalidatesLinkStarts: boolean
