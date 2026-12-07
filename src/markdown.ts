@@ -662,9 +662,13 @@ const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Line) => B
     if (type < 0) return false
     let from = cx.lineStart + line.pos, end = HTMLBlockStyle[type][1]
     let marks: Element[] = [], trailing = end != EmptyLine
-    while (!end.test(line.text) && cx.nextLine()) {
+    // `line.text` holds the container markers, which a blank line
+    // inside a quote still has.
+    let ended = () => end == EmptyLine ? line.next < 0 : end.test(line.text)
+    while (!ended() && cx.nextLine()) {
       if (line.depth < cx.stack.length) { trailing = false; break }
-      for (let m of line.markers) marks.push(m)
+      // A blank line ending the block isn't part of it.
+      if (trailing || !ended()) for (let m of line.markers) marks.push(m)
     }
     if (trailing) cx.nextLine()
     let nodeType = end == CommentEnd ? Type.CommentBlock : end == ProcessingEnd ? Type.ProcessingInstructionBlock : Type.HTMLBlock

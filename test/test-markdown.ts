@@ -3668,6 +3668,12 @@ describe("Custom Markdown tests", () => {
 {P:word}
 `)
 
+  test("Ends an HTML block at a blank line inside a quote", `
+{Q:{q:>} {HB:<v>}
+{q:>}
+{q:>} {P:e}}
+`)
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
