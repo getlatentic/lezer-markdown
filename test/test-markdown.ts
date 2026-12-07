@@ -3354,7 +3354,7 @@ bar>})}
 `)
 
   test("Images (example 586)", `
-{P:{Im:{L:![}{Ln:{L:[}foo{L:]}}{L:]}}}
+{P:![{Ln:{L:[}foo{L:]}}]}
 
 {P:[{Ln:{L:[}foo{L:]}}]: /url "title"}
 `)
@@ -3690,6 +3690,34 @@ describe("Custom Markdown tests", () => {
   // defined anywhere, so it is parsed as one whose label is defined. A
   // label holds no unescaped bracket and isn't blank or longer than
   // 999 characters, so no definition makes these links.
+  test("Doesn't parse a shortcut link whose text holds a bracket", `
+{P:[{Im:{L:![}g{L:]}}]}
+`)
+
+  test("Doesn't parse a shortcut link whose text holds a bracket in code", `
+{P:[a {C:{c:\`}[{c:\`}} b]}
+`)
+
+  test("Doesn't parse a collapsed link with blank text", `
+{P:[ ][]}
+`)
+
+  test("Doesn't parse a full reference link with a blank label", `
+{P:[a][ ]}
+`)
+
+  test("Parses a full reference link whose text holds brackets", `
+{P:{Ln:{L:[}{Im:{L:![}g{L:]}}{L:]}{LL:[b]}}}
+`)
+
+  it("Doesn't parse a shortcut link with a label over 999 characters", () => {
+    for (let [length, links] of [[999, 1], [1000, 0]]) {
+      let doc = "[" + "a".repeat(length) + "]", found = 0
+      parser.parse(doc).iterate({enter: node => { if (node.name == "Link") found++ }})
+      if (found != links) throw new Error(`${found} links in a label of ${length} characters`)
+    }
+  })
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")

@@ -2066,50 +2066,77 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
     cx.useOpener(i)
     // If this one has been set invalid (because it would produce
     // a nested link) or there's no valid link here ignore both.
-    if (!part.side || cx.skipSpace(part.to) == start && !/[(\[]/.test(cx.slice(start + 1, start + 2))) {
+    let tail = part.side ? linkTail(cx, part.to, start) : null
+    if (!tail) {
       cx.parts[i] = null
       return -1
     }
-    // Finish the content and replace the entire range in
-    // this.parts with the link/image node.
+    // Replace the entire range in this.parts with the link/image node.
     let content = cx.takeContent(i)
-    let link = cx.parts[i] = finishLink(cx, content, part.type == LinkStart ? Type.Link : Type.Image, part.from, start + 1)
+    content.unshift(elt(Type.LinkMark, part.from, part.to))
+    content.push(elt(Type.LinkMark, start, start + 1), ...tail.nodes)
+    let link = cx.parts[i] = elt(part.type == LinkStart ? Type.Link : Type.Image, part.from, tail.end, content)
     // Set any open-link markers before this link to invalid.
     if (part.type == LinkStart) cx.invalidateOuterLinkStarts()
     return link.to
   }
 }
 
-function finishLink(cx: InlineContext, content: Element[], type: Type, start: number, startPos: number) {
-  let text = cx.rawText, next = cx.char(startPos), endPos = startPos
-  content.unshift(elt(Type.LinkMark, start, start + (type == Type.Image ? 2 : 1)))
-  content.push(elt(Type.LinkMark, startPos - 1, startPos))
+// What follows the text of a link or image, from `textFrom` to the
+// `]` at `close`: the end and the nodes of its destination or label,
+// or null when no link is there. One that refers to a label is parsed
+// as if the label were defined, since a definition may come anywhere,
+// so it is a link when its label is a valid one.
+function linkTail(cx: InlineContext, textFrom: number, close: number): {end: number, nodes: Element[]} | null {
+  let after = close + 1, next = cx.char(after)
   if (next == 40 /* '(' */) {
-    let pos = cx.skipSpace(startPos + 1)
-    let dest = parseURL(text, pos - cx.rawOffset, cx.rawOffset, cx), title
-    if (dest) {
-      pos = cx.skipSpace(dest.to)
-      // The destination and title must be separated by whitespace
-      if (pos != dest.to) {
-        title = parseLinkTitle(text, pos - cx.rawOffset, cx.rawOffset, cx)
-        if (title) pos = cx.skipSpace(title.to)
-      }
-    }
-    if (cx.char(pos) == 41 /* ')' */) {
-      content.push(elt(Type.LinkMark, startPos, startPos + 1))
-      endPos = pos + 1
-      if (dest) content.push(dest)
-      if (title) content.push(title)
-      content.push(elt(Type.LinkMark, pos, endPos))
-    }
+    let inline = inlineLinkTail(cx, after)
+    if (inline) return inline
   } else if (next == 91 /* '[' */) {
-    let label = parseLinkLabel(text, startPos - cx.rawOffset, cx.rawOffset, false, cx)
-    if (label) {
-      content.push(label)
-      endPos = label.to
+    let label = parseLinkLabel(cx.rawText, after - cx.rawOffset, cx.rawOffset, false, cx)
+    // A full reference names its label; a collapsed one, `[]`, refers
+    // to its text as a shortcut does.
+    if (label && label.to - label.from > 2)
+      return isBlank(cx.slice(label.from + 1, label.to - 1)) ? null : {end: label.to, nodes: [label]}
+    if (label) return isLabel(cx, textFrom, close) ? {end: label.to, nodes: [label]} : null
+  }
+  return isLabel(cx, textFrom, close) ? {end: after, nodes: []} : null
+}
+
+// A destination and title in parentheses starting at `open`.
+function inlineLinkTail(cx: InlineContext, open: number) {
+  let text = cx.rawText, pos = cx.skipSpace(open + 1)
+  let dest = parseURL(text, pos - cx.rawOffset, cx.rawOffset, cx), title
+  if (dest) {
+    pos = cx.skipSpace(dest.to)
+    // The destination and title must be separated by whitespace
+    if (pos != dest.to) {
+      title = parseLinkTitle(text, pos - cx.rawOffset, cx.rawOffset, cx)
+      if (title) pos = cx.skipSpace(title.to)
     }
   }
-  return elt(type, start, endPos, content)
+  if (cx.char(pos) != 41 /* ')' */) return null
+  let nodes = [elt(Type.LinkMark, open, open + 1)]
+  if (dest) nodes.push(dest)
+  if (title) nodes.push(title)
+  nodes.push(elt(Type.LinkMark, pos, pos + 1))
+  return {end: pos + 1, nodes}
+}
+
+function isBlank(text: string) { return !text.trim() }
+
+// Whether the text from `from` to `to` is a valid link label: not
+// blank, at most 999 characters, and without unescaped brackets. The
+// scan stops at the first bracket, so the scans of nested links cover
+// each character once.
+function isLabel(cx: InlineContext, from: number, to: number) {
+  if (to - from > 999) return false
+  for (let pos = from; pos < to; pos++) {
+    let ch = cx.char(pos)
+    if (ch == 91 /* '[' */ || ch == 93 /* ']' */) return false
+    if (ch == 92 /* '\\' */) pos++
+  }
+  return !isBlank(cx.slice(from, to))
 }
 
 // These return `null` when falling off the end of the input, `false`

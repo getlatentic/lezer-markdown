@@ -756,9 +756,10 @@ describe("Chunks of a long paragraph", () => {
 
   // Links invalidate the link starts before them but not image starts,
   // so the 21st closing bracket here reaches the image start below 20
-  // invalid link starts.
+  // invalid link starts. Its destination makes the image, whose text
+  // is too long and bracketed to be a label.
   it("match 1.8.3 when closing brackets reach past 20 open link starts", () => {
-    let doc = "![a\n" + "[x [y](z) w\n".repeat(20) + lines(500) + "see " + "] ".repeat(21) + "end\n" + lines(300)
+    let doc = "![a\n" + "[x [y](z) w\n".repeat(20) + lines(500) + "see " + "] ".repeat(20) + "](u) end\n" + lines(300)
     ist(difference(forkParser.parse(doc), upstream.parser.parse(doc) as any), null)
     ist(forkParser.parse(doc).resolveInner(1, 1).parent!.name, "Image")
     insertAndCompare(forkParser, doc, doc.length - 2000, "]")
@@ -772,7 +773,7 @@ describe("Chunks of a long paragraph", () => {
       fill.repeat(84) + "end\n" + fill.repeat(2800)
     let at = doc.indexOf("plain") + 5, moved = doc.slice(0, at) + "x" + doc.slice(at)
     let tree = reparse(forkParser, forkParser.parse(doc), doc, moved, at, at, "x")
-    let end = moved.indexOf("end\n"), closes = "] ".repeat(18)
+    let end = moved.indexOf("end\n"), closes = "] ".repeat(17) + "](u) "
     let closed = moved.slice(0, end) + closes + moved.slice(end)
     ist(difference(reparse(forkParser, tree, moved, closed, end, end, closes), forkParser.parse(closed)), null)
     ist(forkParser.parse(closed).resolveInner(7, 1).parent!.name, "Image")
