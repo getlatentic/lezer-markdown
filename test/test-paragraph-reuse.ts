@@ -2,26 +2,12 @@ import ist from "ist"
 import {Tree, TreeFragment, Input, NodeType, NodeProp} from "@lezer/common"
 import {parser as forkParser, GFM, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
+import {difference, reparse} from "./trees.js"
 
 // Long paragraphs are parsed in chunks, and an edit reparses only the
 // chunks and lines around it. These tests compare what that builds with
 // what a fresh parse and @lezer/markdown 1.8.3 build, and count the work
 // an edit costs.
-
-function nodes(tree: Tree) {
-  let out: string[] = [], cur = tree.cursor()
-  do out.push(`${cur.name} ${cur.from}-${cur.to}`)
-  while (cur.next())
-  return out
-}
-
-// The first difference between two trees' named nodes, or null.
-function difference(a: Tree, b: Tree) {
-  let na = nodes(a), nb = nodes(b)
-  for (let i = 0; i < Math.max(na.length, nb.length); i++)
-    if (na[i] != nb[i]) return `node ${i}: ${na[i]} vs ${nb[i]}`
-  return null
-}
 
 // How many token chunks the first paragraph of a tree holds, how many
 // of them became one tree element, and how many trees group them.
@@ -119,11 +105,6 @@ function editAndCompare(parser: MarkdownParser, doc: string, inserts: readonly s
   }
 }
 
-function reparse(parser: MarkdownParser, tree: Tree, _doc: string, next: string | Input, from: number, to: number, insert: string) {
-  let fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree),
-                                            [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
-  return parser.parse(next, fragments)
-}
 
 // Pieces that start or end blocks inside a paragraph, or change whether
 // its first lines start a table or a link reference.
