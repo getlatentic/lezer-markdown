@@ -1,4 +1,4 @@
-import {Tree, NodeSet} from "@lezer/common"
+import {Tree, TreeBuffer, NodeSet} from "@lezer/common"
 
 // The pieces inline parsing builds: elements, which become syntax
 // nodes, and delimiters, which may become nodes once matched.
@@ -22,12 +22,93 @@ export class Buffer {
 
   finish(type: number, length: number) {
     return Tree.build({
-      buffer: this.content,
+      buffer: this.nodes.length && this.content.length > DeepReuse * 4 ? expandDeepReuse(this.content, this.nodes, this.nodeSet) : this.content,
       nodeSet: this.nodeSet,
       reused: this.nodes,
       topID: type,
       length
     })
+  }
+}
+
+// `Tree.build` takes the content of a node nested more than 2500 deep
+// as only its leaves, and reads a reused tree there as a leaf whose
+// type is its index in `reused`. Reused trees at least this deep, which
+// it reads that way, are written out as their nodes instead.
+const DeepReuse = 2502
+
+// `content`, with each reused tree nested `DeepReuse` or more deep
+// written out as its nodes. `content` itself when there is none.
+function expandDeepReuse(content: readonly number[], nodes: readonly Tree[], nodeSet: NodeSet): number[] {
+  let deep = deepReuse(content)
+  if (!deep.size) return content as number[]
+  // For each record written out, its index and how many entries that
+  // added in all up to it, so that a node's size grows by what was
+  // written out inside it.
+  let out: number[] = [], at: number[] = [], added: number[] = []
+  for (let i = 0; i < content.length; i += 4) {
+    let size = content[i + 3]
+    if (size < 0 && deep.has(i)) {
+      let start = out.length
+      writeTree(out, nodes[content[i]], content[i + 1], nodeSet)
+      at.push(i)
+      added.push((added.length ? added[added.length - 1] : 0) + out.length - start - 4)
+      continue
+    }
+    if (size > 4 && at.length) size += addedBefore(at, added, i) - addedBefore(at, added, i + 4 - size)
+    out.push(content[i], content[i + 1], content[i + 2], size)
+  }
+  return out
+}
+
+// What the records written out before index `i` added.
+function addedBefore(at: readonly number[], added: readonly number[], i: number) {
+  let lo = 0, hi = at.length
+  while (lo < hi) {
+    let mid = (lo + hi) >> 1
+    if (at[mid] < i) lo = mid + 1
+    else hi = mid
+  }
+  return lo ? added[lo - 1] : 0
+}
+
+// The indices of the reused-tree entries in `content` that have at
+// least `DeepReuse` ancestors. Reads it backwards, as `Tree.build` does,
+// keeping the start of each enclosing node.
+function deepReuse(content: readonly number[]) {
+  let found = new Set<number>(), starts: number[] = []
+  for (let i = content.length - 4; i >= 0; i -= 4) {
+    while (starts.length && starts[starts.length - 1] > i) starts.pop()
+    let size = content[i + 3]
+    if (size < 0 && starts.length >= DeepReuse) found.add(i)
+    if (size > 4) starts.push(i + 4 - size)
+  }
+  return found
+}
+
+// Write `tree`'s nodes, at `pos`, each after its children. An anonymous
+// node is left out and its children take its place, as they would in
+// the reused tree. A tree of another node set is left out whole, since
+// its types mean nothing in `nodeSet`.
+function writeTree(out: number[], tree: Tree, pos: number, nodeSet: NodeSet) {
+  if (nodeSet.types[tree.type.id] != tree.type) return
+  let start = out.length
+  for (let i = 0; i < tree.children.length; i++) {
+    let child = tree.children[i], at = pos + tree.positions[i]
+    if (child instanceof Tree) writeTree(out, child, at, nodeSet)
+    else if ((child as TreeBuffer).set == nodeSet) writeTreeBuffer(out, child as TreeBuffer, 0, (child as TreeBuffer).buffer.length, at)
+  }
+  if (!tree.type.isAnonymous) out.push(tree.type.id, pos, pos + tree.length, out.length + 4 - start)
+}
+
+// Write the nodes of `buffer` from index `from` to `to`, each after its
+// children.
+function writeTreeBuffer(out: number[], buffer: TreeBuffer, from: number, to: number, pos: number) {
+  let data = buffer.buffer
+  for (let i = from; i < to; i = data[i + 3]) {
+    let start = out.length
+    writeTreeBuffer(out, buffer, i + 4, data[i + 3], pos)
+    out.push(data[i], pos + data[i + 1], pos + data[i + 2], out.length + 4 - start)
   }
 }
 
@@ -67,7 +148,7 @@ export class Element {
 // at the new place, so moving costs the same at any size. Its own
 // `children`, which are internal, stay empty: writing reads the moved
 // element's.
-export class ShiftedElement extends Element {
+class ShiftedElement extends Element {
   constructor(readonly inner: Element, readonly by: number) {
     super(inner.type, inner.from + by, inner.to + by)
   }
@@ -96,12 +177,88 @@ export class TreeElement extends Element {
 }
 
 
-// Whether any of the elements, or their children, is a prebuilt tree.
-export function holdsTree(elements: readonly Element[]): boolean {
-  for (let e of elements) {
-    if (e instanceof TreeElement || holdsTree(e instanceof ShiftedElement ? [e.inner] : e.children)) return true
+/// Elements written once to a flat buffer, from which any run of them
+/// can be written again. Kept data uses this in place of element
+/// objects, which cost several times as much memory.
+export class PackedElements {
+  private constructor(
+    // The elements in `Buffer.content` form, at their place.
+    private readonly content: Int32Array,
+    // The prebuilt trees that content refers to.
+    private readonly nodes: readonly Tree[],
+    // Where each element's entries end in `content`.
+    private readonly ends: Int32Array
+  ) {}
+
+  static of(elements: readonly Element[], nodeSet: NodeSet) {
+    let buf = new Buffer(nodeSet), ends = new Int32Array(elements.length)
+    elements.forEach((e, i) => {
+      e.writeTo(buf, 0)
+      ends[i] = buf.content.length
+    })
+    return new PackedElements(Int32Array.from(buf.content), buf.nodes, ends)
   }
-  return false
+
+  static empty = new PackedElements(new Int32Array(0), [], new Int32Array(0))
+
+  /// Elements `from` up to `to` moved `by` characters, as one element,
+  /// or null when there are none.
+  run(from: number, to: number, by: number): Element | null {
+    if (from == to) return null
+    // An element's own node comes last in its entries, after its
+    // children.
+    let {content, ends} = this, start = from ? ends[from - 1] : 0, end = ends[to - 1], first = ends[from] - 4
+    let type = to - from > 1 ? 0 : content[end - 1] < 0 ? this.nodes[content[end - 4]].type.id : content[end - 4]
+    return new RunElement(this, start, end, to - from, by, type, content[first + 1] + by, content[end - 2] + by)
+  }
+
+  /// The prebuilt tree the entry ending at `end` refers to, if it
+  /// refers to one.
+  treeAt(end: number) { return this.content[end - 1] < 0 ? this.nodes[this.content[end - 4]] : null }
+
+  /// @internal
+  writeRange(buf: Buffer, start: number, end: number, offset: number) {
+    let {content, nodes} = this
+    for (let i = start; i < end; i += 4) {
+      let size = content[i + 3]
+      buf.content.push(size < 0 ? buf.nodes.push(nodes[content[i]]) - 1 : content[i],
+                       content[i + 1] + offset, content[i + 2] + offset, size)
+    }
+  }
+}
+
+// A run of packed elements, moved `by` characters. Its type is that of
+// its node when it holds one.
+class RunElement extends Element {
+  constructor(private readonly packed: PackedElements, private readonly start: number, private readonly end: number,
+              private readonly count: number, private readonly by: number, type: number, from: number, to: number) {
+    super(type, from, to)
+  }
+
+  writeTo(buf: Buffer, offset: number) { this.packed.writeRange(buf, this.start, this.end, offset + this.by) }
+
+  // A run of one element is that element's node, whose children come
+  // before it. A longer run is its elements under an anonymous node.
+  toTree(nodeSet: NodeSet): Tree {
+    let single = this.count == 1, built = single ? this.packed.treeAt(this.end) : null
+    if (built) return built
+    let buf = new Buffer(nodeSet)
+    this.packed.writeRange(buf, this.start, single ? this.end - 4 : this.end, this.by - this.from)
+    return buf.finish(this.type, this.to - this.from)
+  }
+
+  shifted(by: number): Element {
+    return new RunElement(this.packed, this.start, this.end, this.count, this.by + by, this.type, this.from + by, this.to + by)
+  }
+}
+
+/// `items` as one element built beforehand, or null when there are
+/// none.
+export function pack(items: readonly Element[], nodeSet: NodeSet): Element | null {
+  if (!items.length) return null
+  if (items.length == 1 && items[0] instanceof TreeElement) return items[0]
+  let from = items[0].from, to = items[items.length - 1].to
+  return new TreeElement(new Buffer(nodeSet).writeElements(items, -from).finish(0, to - from), from)
 }
 
 export function elt(type: number, from: number, to: number, children?: readonly Element[]) {
@@ -154,14 +311,8 @@ export class InlineDelimiter {
 export type Part = Element | InlineDelimiter | null
 
 
-// Whether a later part may reach `delim`: an opener a closer or a
-// lookup may take, or a link start, even one a nested link made
-// invalid, since a later `]` still takes it. A closer can't take a
-// later opener.
-export function mayBeReached(delim: InlineDelimiter) {
-  return isLinkStart(delim.type) || (delim.side & Mark.Open) > 0
+export function isEmphasisType(type: DelimiterType) {
+  return type == EmphasisUnderscore || type == EmphasisAsterisk
 }
 
-export function isEmphasis(delim: InlineDelimiter) {
-  return delim.type == EmphasisUnderscore || delim.type == EmphasisAsterisk
-}
+export function isEmphasis(delim: InlineDelimiter) { return isEmphasisType(delim.type) }

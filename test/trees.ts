@@ -18,6 +18,13 @@ export function difference(a: Tree, b: Tree) {
   return null
 }
 
+/// The token chunks the first paragraph of a tree keeps.
+export function chunksOf(tree: Tree): readonly any[] {
+  let para = tree.topNode.firstChild!.tree!
+  for (let [, value] of para.propValues) if (Array.isArray(value)) return value
+  return []
+}
+
 /// Parse `next`, which is `tree`'s document with `from` to `to`
 /// replaced by `insert`, reusing `tree`.
 export function reparse(parser: MarkdownParser, tree: Tree, _doc: string, next: string | Input, from: number, to: number, insert: string) {

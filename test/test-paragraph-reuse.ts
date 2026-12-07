@@ -2,23 +2,18 @@ import ist from "ist"
 import {Tree, TreeFragment, Input, NodeType, NodeProp} from "@lezer/common"
 import {parser as forkParser, GFM, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
-import {difference, reparse} from "./trees.js"
+import {difference, chunksOf, reparse} from "./trees.js"
 
 // Long paragraphs are parsed in chunks, and an edit reparses only the
 // chunks and lines around it. These tests compare what that builds with
 // what a fresh parse and @lezer/markdown 1.8.3 build, and count the work
 // an edit costs.
 
-// How many token chunks the first paragraph of a tree holds, how many
-// of them became one tree element, and how many trees group them.
+// How many token chunks the first paragraph of a tree holds, and how
+// many of them were sealed into one part.
 function chunkCounts(tree: Tree) {
-  let para = tree.topNode.firstChild!.tree!, chunks = 0, collapsed = 0, groups = 0
-  for (let child of para.children) for (let [, value] of (child as Tree).propValues) if (Array.isArray(value)) {
-    groups++
-    chunks += value.length
-    for (let chunk of value) if (chunk.collapsed) collapsed++
-  }
-  return {chunks, collapsed, groups}
+  let chunks = chunksOf(tree)
+  return {chunks: chunks.length, sealed: chunks.filter(chunk => chunk.sealed).length}
 }
 
 let seed = 0
@@ -291,9 +286,9 @@ describe("Chunks of a long paragraph", () => {
   })
 
   // A `]` joining chunks back to a link start takes in a chunk that
-  // became one tree element. A later lookup of `==` must still see the
+  // was sealed. A later lookup of `==` must still see the
   // `==` inside it.
-  it("take content from an opener in a chunk that became one tree element and was joined", () => {
+  it("take content from an opener in a sealed chunk that was joined", () => {
     const Hl = {resolve: "Hl", mark: "HlMark"}
     let ext: MarkdownConfig = {
       defineNodes: ["Hl", "HlMark", "HlEager"],
@@ -326,7 +321,7 @@ describe("Chunks of a long paragraph", () => {
 
   // An inline parser may add a tree of another grammar, with props of
   // its own. Taking content across the chunk holding it keeps it as it is.
-  it("keep a prebuilt tree in a chunk that became one tree element when content is taken across it", () => {
+  it("keep a prebuilt tree in a sealed chunk when content is taken across it", () => {
     let formula = NodeType.define({id: 1, name: "Formula"}), source = new NodeProp<string>({perNode: true})
     let parser = forkParser.configure({parseInline: [{name: "Formula", parse(cx, next, pos) {
       return next == 36 ? cx.addElement(cx.elt(new Tree(formula, [], [], 1, [[source, "kept"]]), pos)) : -1
@@ -403,12 +398,39 @@ describe("Chunks of a long paragraph", () => {
   })
 
   // A `]` takes the innermost link start, even one a nested link made
-  // invalid. A chunk holding that start can't become one tree element,
+  // invalid. A chunk holding that start can't be sealed,
   // or the `]` would reach the image start below it.
   it("keep a link start a nested link made invalid", () => {
     let words = (n: number) => "word ".repeat(n)
     let doc = "p ![i " + words(1000) + "[x [b](u) " + words(1000) + "] " + words(600)
     ist(difference(forkParser.parse(doc), upstream.parser.parse(doc)), null)
+  })
+
+  // A chunk whose matching left nothing open keeps the nodes it matched
+  // in place of its tokens. Joined into a larger chunk, it must still
+  // hide the openers matched at the end that it held from a later
+  // lookup.
+  it("hide the openers a matched chunk held once it is joined to others", () => {
+    const Hl = {resolve: "Hl", mark: "HlMark"}
+    let parser = forkParser.configure({defineNodes: ["Hl", "HlMark", "HlEager"], parseInline: [
+      {name: "Hl", before: "Emphasis", parse(cx, next, pos) {
+        if (next == 60 && cx.char(pos + 1) == 60) return cx.addDelimiter(Hl, pos, pos + 2, true, false)
+        return next == 62 && cx.char(pos + 1) == 62 ? cx.addDelimiter(Hl, pos, pos + 2, false, true) : -1
+      }},
+      {name: "HlEager", parse(cx, next, pos) {
+        if (next != 37 || cx.char(pos + 1) != 37) return -1
+        let i = cx.findOpeningDelimiter(Hl)
+        if (i == null) return -1
+        return cx.addElement(cx.elt("HlEager", cx.getDelimiterAt(i)!.from, pos + 2, cx.takeContent(i)))
+      }}
+    ]})
+    let words = "plain words here and there\n".repeat(300)
+    let doc = "start [a [b](u) " + words + "x <<b>> y " + words + " c " + words + "end \n", tree = parser.parse(doc)
+    let at = doc.indexOf(" c "), closed = doc.slice(0, at) + "]" + doc.slice(at)
+    tree = reparse(parser, tree, doc, closed, at, at, "]")
+    let end = closed.length - 1, looked = closed.slice(0, end) + "%%" + closed.slice(end)
+    tree = reparse(parser, tree, closed, looked, end, end, "%%")
+    ist(difference(tree, parser.parse(looked)), null)
   })
 
   // A closer that finds its opener in an earlier chunk joins the chunks
@@ -435,31 +457,31 @@ describe("Chunks of a long paragraph", () => {
 
   // A closer that finds no opener in its chunk, and none open in the
   // chunks before it, finds none in a fresh parse either.
-  it("become one tree element when their closers find no opener before them", () => {
+  it("are sealed when their closers find no opener before them", () => {
     const Hl = {resolve: "Hl", mark: "HlMark"}
     let hl = forkParser.configure({defineNodes: ["Hl", "HlMark"], parseInline: [{name: "Hl", before: "Emphasis", parse(cx, next, pos) {
       return next == 61 && cx.char(pos + 1) == 61 ? cx.addDelimiter(Hl, pos, pos + 2, true, true) : -1
     }}]})
     for (let [parser, line] of [[forkParser, "plain x a*b*c y words\n"], [forkParser, "plain words bar* here\n"],
                                 [hl, "plain a ==b== c words\n"]] as const) {
-      let {chunks, collapsed} = chunkCounts(parser.parse(line.repeat(4000)))
-      ist(collapsed, chunks)
+      let {chunks, sealed} = chunkCounts(parser.parse(line.repeat(4000)))
+      ist(sealed, chunks)
     }
   })
 
   // A lookup that finds nothing, and passes no chunk hiding an opener of
-  // its type, leaves the chunks around it free to become tree elements.
-  it("become one tree element around a lookup that found nothing", () => {
+  // its type, leaves the chunks around it free to be sealed.
+  it("are sealed around a lookup that found nothing", () => {
     for (let doc of ["%% " + "plain words here and *there*\n".repeat(4000),
                      "plain words here and *there* %%\n".repeat(4000)]) {
-      let {chunks, collapsed} = chunkCounts(forkParser.configure(eagerHl).parse(doc))
-      ist(collapsed, chunks)
+      let {chunks, sealed} = chunkCounts(forkParser.configure(eagerHl).parse(doc))
+      ist(sealed, chunks)
     }
   })
 
-  // An opener matched inside a chunk that became one tree element is
+  // An opener matched inside a sealed chunk is
   // still there for a lookup in a parse in one piece.
-  it("let a lookup find an opener a chunk that became one tree element hides", () => {
+  it("let a lookup find an opener a sealed chunk hides", () => {
     let parser = forkParser.configure(eagerHl), up = upstream.parser.configure(eagerHl as any)
     for (let doc of ["start x ==a== y " + "plain words here and *there*\n".repeat(400) + "end %%\n",
                      "plain words here and *there* %%\n".repeat(150) + "x ==a== y\n" + "plain words here and *there* %%\n".repeat(150)]) {
@@ -470,15 +492,15 @@ describe("Chunks of a long paragraph", () => {
   })
 
   // Taking the content of an opener such a chunk would hide, every key
-  // parses the paragraph once, not once with chunks becoming tree
-  // elements and again without.
+  // parses the paragraph once, not once with chunks sealed and again
+  // without.
   it("parse once for a key while a lookup takes content a chunk would hide", () => {
     let doc = "x ==a== y " + "plain words here and *there*\n".repeat(4000) + "end %%"
     ist(stepsForKey([eagerHl], doc), doc.length * 1.1, "<")
   })
 
   // A lookup that only reads an opener joins the chunks above it without
-  // taking them. Those that became tree elements still hide their
+  // taking them. Those that were sealed still hide their
   // openers in the joined chunk.
   it("hide the openers of the chunks they were joined from", () => {
     const Pl = {resolve: "Pl", mark: "PlMark"}
@@ -492,7 +514,7 @@ describe("Chunks of a long paragraph", () => {
     }}]}
     let line = "plain words here and *there*\n"
     let parser = forkParser.configure([eagerHl, peek]), up = upstream.parser.configure([eagerHl, peek] as any)
-    // The joined chunk becomes one tree element when the opener read is
+    // The joined chunk is sealed when the opener read is
     // closed inside it, and keeps its tokens otherwise.
     for (let peekAt of ["!!c++ d ", "!! c++ d "]) {
       let doc = "start ++a " + line.repeat(100) + "x ==b== y " + line.repeat(100) + peekAt + line.repeat(300) + "end %%\n"
@@ -502,10 +524,10 @@ describe("Chunks of a long paragraph", () => {
 
   // A link joins the chunks it spans into one, which leaves open only
   // what that one leaves open.
-  it("become one tree element after a link that closed what the chunks it joined left open", () => {
+  it("are sealed after a link that closed what the chunks it joined left open", () => {
     let line = "plain x a*b*c y words\n"
-    let {chunks, collapsed} = chunkCounts(forkParser.parse("start [b *a " + line.repeat(600) + " c*](u) d\n" + line.repeat(1000)))
-    ist(collapsed, chunks)
+    let {chunks, sealed} = chunkCounts(forkParser.parse("start [b *a " + line.repeat(600) + " c*](u) d\n" + line.repeat(1000)))
+    ist(sealed, chunks)
   })
 
   // Such a chunk, taken later, must not hide its closers from an opener
@@ -541,21 +563,21 @@ describe("Chunks of a long paragraph", () => {
     ist(difference(reparse(forkParser, tree, doc, next, at, at, "q"), forkParser.parse(next)), null)
   })
 
-  // A lookup of an opener that a chunk becoming one tree element would
-  // hide keeps every chunk's tokens. Once it is gone, chunks taken as
-  // they were become one tree element again, or every key would keep
+  // A lookup of an opener that a sealed chunk would hide keeps every
+  // chunk's tokens. Once it is gone, chunks taken as they were are
+  // sealed again, or every key would keep
   // paying for all of them.
-  it("become one tree element again once a lookup that kept their tokens is gone", () => {
+  it("are sealed again once a lookup that kept their tokens is gone", () => {
     let parser = forkParser.configure(eagerHl)
     let doc = "x ==a== y " + "plain *words* here\n".repeat(3000) + "z %%\n", tree = parser.parse(doc)
-    ist(chunkCounts(tree).collapsed, 0)
+    ist(chunkCounts(tree).sealed, 0)
     let at = doc.length - 3, gone = doc.slice(0, at) + doc.slice(at + 2)
     tree = reparse(parser, tree, doc, gone, at, at + 2, "")
     let typed = gone.slice(0, 1) + "a" + gone.slice(1)
     tree = reparse(parser, tree, gone, typed, 1, 1, "a")
     ist(difference(tree, parser.parse(typed)), null)
-    let {chunks, collapsed} = chunkCounts(tree)
-    ist(collapsed, chunks - 2, ">=")
+    let {chunks, sealed} = chunkCounts(tree)
+    ist(sealed, chunks - 2, ">=")
   })
 
   // An extension's lookup that finds no opener depends on the paragraph's
@@ -626,9 +648,9 @@ describe("Chunks of a long paragraph", () => {
     insertAndCompare(forkParser.configure(atStart), "!! a b\n" + "plain words here and there\n".repeat(400), 0, "abc\n")
   })
 
-  // A chunk that became one tree element holds no elements an extension
+  // A sealed chunk that settled holds no tokens an extension
   // could inspect, so taking content across it must give them back.
-  it("give an extension the elements of a chunk that became one tree element", () => {
+  it("give an extension the elements of a sealed chunk", () => {
     let ext = (lib: any): MarkdownConfig => ({
       defineNodes: ["EmBrace", "PlainBrace"],
       parseInline: [{name: "Brace", before: "LinkEnd", parse(cx, next, pos) {
@@ -698,12 +720,12 @@ describe("Chunks of a long paragraph", () => {
 
   // Each chunk keeps its own tokens, so what a paragraph keeps grows with
   // its length, however many link starts stay open.
-  // Emphasis that crosses a chunk's end puts the chunks on both sides in
-  // one tree, which a key then rebuilds whole.
-  it("end where the emphasis they hold is closed", () => {
-    let {chunks, groups} = chunkCounts(forkParser.parse("*ipsum lorem dolor\nsit amet ipsum*\n".repeat(6000)))
+  // Emphasis that crosses a chunk's end leaves an opener open below the
+  // next chunk, which matching takes from the memo of the one before.
+  it("are sealed when the emphasis they hold crosses their end", () => {
+    let {chunks, sealed} = chunkCounts(forkParser.parse("*ipsum lorem dolor\nsit amet ipsum*\n".repeat(6000)))
     ist(chunks, 10, ">")
-    ist(groups, chunks)
+    ist(sealed, chunks)
   })
 
   it("split a paragraph written on one line", () => {
@@ -712,11 +734,8 @@ describe("Chunks of a long paragraph", () => {
 
   it("keep each token once", () => {
     let kept = (doc: string) => {
-      let para = forkParser.parse(doc).topNode.firstChild!.tree!, tokens = 0, chunks = 0
-      for (let child of para.children) for (let [, value] of (child as Tree).propValues) if (Array.isArray(value)) {
-        for (let chunk of value) { chunks++; tokens += chunk.tokens.length }
-      }
-      return {chunks, tokens}
+      let chunks = chunksOf(forkParser.parse(doc))
+      return {chunks: chunks.length, tokens: chunks.reduce((sum, chunk) => sum + chunk.tokens.length, 0)}
     }
     let open = kept("a [b c\n".repeat(20_000))
     ist(open.chunks, 10, ">")

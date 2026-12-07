@@ -3,9 +3,11 @@ import {Tree, TreeBuffer, NodeType, NodeProp, NodePropSource, TreeFragment, Node
 export {Element, DelimiterType} from "./elements"
 import {styleTags, tags as t, Tag} from "@lezer/highlight"
 import {RangeMap} from "./ranges"
-import {Matcher} from "./emphasis"
-import {Buffer, Element, TreeElement, holdsTree, elt, Mark, DelimiterType, EmphasisUnderscore,
-        EmphasisAsterisk, LinkStart, ImageStart, isLinkStart, InlineDelimiter, Part, mayBeReached} from "./elements"
+import {Matcher, FrameStack} from "./emphasis"
+import {MatchMemo, matchChunk} from "./matchmemo"
+import {Buffer, Element, TreeElement, elt, Mark, DelimiterType, EmphasisUnderscore,
+        EmphasisAsterisk, LinkStart, ImageStart, isLinkStart, InlineDelimiter, Part} from "./elements"
+import {SealedChunk} from "./sealed"
 import {tokenChunks, TokenChunk, settledLines, looksUpMatchedProp, parsedBy, OldParagraph, ReusableChunks, UsableChunk} from "./paragraphreuse"
 
 class CompositeBlock {
@@ -1258,11 +1260,11 @@ export class BlockContext implements PartialParse {
       let end = leaf.start + leaf.content.length
       let old = leaf.old !== undefined ? leaf.old : this.fragments &&
         OldParagraph.find(this.fragments.fragments, leaf.start, end, this.parser, Type.Paragraph, Type.Document)
-      let {trees, looksUpMatched} = this.parser.parseInlineChunks(leaf.content, leaf.start, old ? old.chunks(leaf.start, end) : null)
-      let props: [NodeProp<any>, any][] = [[parsedBy, this.parser]]
+      let {elements, chunks, looksUpMatched} = this.parser.parseInlineChunks(leaf.content, leaf.start, old ? old.chunks(leaf.start, end) : null)
+      let props: [NodeProp<any>, any][] = [[parsedBy, this.parser], [tokenChunks, chunks]]
       if (leaf.settled != null) props.push([settledLines, leaf.settled])
       if (looksUpMatched) props.push([looksUpMatchedProp, true])
-      this.addLeaf(leaf, new Buffer(this.parser.nodeSet).writeElements(trees, -leaf.start)
+      this.addLeaf(leaf, new Buffer(this.parser.nodeSet).writeElements(elements, -leaf.start)
         .finish(Type.Paragraph, leaf.content.length), leaf.start, props)
       return
     }
@@ -1674,30 +1676,58 @@ export class MarkdownParser extends Parser {
   /// can reach the parts of an earlier chunk. That joins the chunks from
   /// the one holding the part on, without parsing them again. A chunk
   /// ends at a word boundary where an old chunk that holds starts, or
-  /// once it is long enough (see `InlineContext.longEnough`), and
-  /// becomes one tree element when
-  /// nothing later can reach its parts (see `InlineContext.endChunk`).
-  /// Emphasis is then matched once over all the parts, and a run of
-  /// chunks that no match crosses gets its own tree, or takes the old one
-  /// built from the same chunks. Returns those trees, and whether an
-  /// inline parser looked up an opener matched at the end.
+  /// once it is long enough (see `InlineContext.longEnough`), and is
+  /// sealed when nothing later in tokenizing can reach its parts (see
+  /// `InlineContext.endChunk`). Delimiters are then matched chunk by
+  /// chunk over one stack (see `matchmemo.ts`). Returns the elements,
+  /// the chunks to store, and whether an inline parser looked up an
+  /// opener matched at the end.
   parseInlineChunks(text: string, offset: number, old: ReusableChunks | null) {
     // Such a lookup needs the tokens of every chunk below it, so the
-    // parse starts over keeping them when it finds a chunk that didn't.
-    let collapse = !(old && old.looksUpMatched)
+    // parse starts over keeping them when it finds a sealed chunk.
+    let seal = !(old && old.looksUpMatched)
     for (;;) {
       let cx = new InlineContext(this, text, offset)
-      cx.collapse = collapse
+      cx.seal = seal
       let chunks = this.tokenizeChunks(cx, old)
-      if (chunks) return {trees: groupChunks(chunks, cx.resolveMarkers(0), this.nodeSet), looksUpMatched: cx.looksUpMatched}
-      collapse = false
+      if (chunks) return {...this.matchChunks(cx, chunks), looksUpMatched: cx.looksUpMatched}
+      seal = false
       if (old) old.rewind()
     }
   }
 
+  // Match the delimiters of a paragraph's chunks in order over one
+  // stack, replaying what matching a sealed chunk taken from the old
+  // parse did when what it read below still holds.
+  private matchChunks(cx: InlineContext, chunks: readonly ParsedChunk[]) {
+    let stack = new FrameStack(this.nodeSet, this.nodeTypeID), stored: TokenChunk[] = []
+    for (let i = 0; i < chunks.length; i++) {
+      let chunk = chunks[i], end = i + 1 < chunks.length ? chunks[i + 1].part : cx.parts.length
+      let memo = chunk.sealed && chunk.old ? chunk.old.chunk.match as MatchMemo | null : null
+      let match = matchChunk(stack, () => chunkParts(cx.parts, chunk.part, end), chunk.from, memo, chunk.sealed)
+      // A sealed chunk matched in this parse is kept packed. One whose
+      // matching did not depend on what is below keeps what matching
+      // gave in place of its tokens, which the paragraph's tree shares.
+      let tokens = chunk.tokens, base = chunk.base, part = cx.parts[chunk.part]
+      if (match && match != memo && part instanceof SealedChunk) {
+        let settled = match.settled()
+        tokens = [settled ? part.settle(settled, chunk.from) : part.packed(this.nodeSet)]
+        base = chunk.from
+      }
+      stored.push({
+        from: chunk.from - cx.rawOffset, length: chunk.to - chunk.from,
+        back: chunk.from - chunk.readFrom, ahead: chunk.readTo - chunk.from,
+        reads: chunk.reads.map(({what, type, found}): BelowRead => ({what, type, found})),
+        invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens, base,
+        sealed: chunk.sealed, holdsSealed: chunk.holdsSealed, keptForLookups: chunk.keptForLookups, match
+      })
+    }
+    return {elements: stack.finish(), chunks: stored}
+  }
+
   // The chunks of the paragraph `cx` parses, or null when an inline
-  // parser looked up an opener matched at the end after a chunk became
-  // one tree element.
+  // parser looked up an opener matched at the end after a chunk was
+  // sealed.
   private tokenizeChunks(cx: InlineContext, old: ReusableChunks | null) {
     let chunks: ParsedChunk[] = [], pos = cx.rawOffset, end = cx.textEnd
     cx.startChunk(pos)
@@ -1711,9 +1741,9 @@ export class MarkdownParser extends Parser {
       }
       if (pos >= end) break
       pos = this.inlineStep(cx, pos)
-      if (cx.looksUpMatched && cx.collapse) {
-        if (cx.holdsCollapsed) return null
-        cx.collapse = false
+      if (cx.looksUpMatched && cx.seal) {
+        if (cx.holdsSealed) return null
+        cx.seal = false
       }
       cx.joinReached(chunks)
       if (pos >= end) break
@@ -1750,54 +1780,27 @@ interface ParsedChunk {
   // What its parse asked about the parts below it.
   readonly reads: readonly PartRead[]
   readonly invalidatesLinkStarts: boolean
-  readonly tokens: readonly Part[]
+  readonly tokens: readonly ChunkPart[]
   readonly base: number
-  readonly collapsed: boolean
+  // Whether its tokens are one sealed chunk, and whether they hold one,
+  // its own or one of a chunk joined to it.
+  readonly sealed: boolean
+  readonly holdsSealed: boolean
   readonly keptForLookups: boolean
-  // The types of the openers matched at the end it leaves open.
-  readonly openTypes: readonly DelimiterType[]
   // The old chunk it was taken from, if any.
   readonly old: UsableChunk | null
 }
 
-// The trees for a paragraph's chunks, given the paragraph's elements
-// after matching emphasis. Chunks end up in one tree when an element
-// crosses from one to the next. A tree built from exactly the old
-// chunks of an old tree, all taken as they were, is that tree: matching
-// stayed inside those chunks both times, over the same tokens.
-function groupChunks(chunks: readonly ParsedChunk[], elements: readonly Element[], nodeSet: NodeSet) {
-  let trees: TreeElement[] = []
-  for (let first = 0, e = 0, eFirst = 0, i = 1; i <= chunks.length; i++) {
-    if (i < chunks.length) {
-      let cut = chunks[i].from
-      while (e < elements.length && elements[e].to <= cut) e++
-      if (e < elements.length && elements[e].from < cut) continue
-    } else {
-      e = elements.length
-    }
-    trees.push(chunkTree(chunks.slice(first, i), elements.slice(eFirst, e), nodeSet))
-    first = i
-    eFirst = e
+// The parts from index `from` to `to`, sealed chunks among them
+// replaced by theirs.
+function chunkParts(parts: readonly ChunkPart[], from: number, to: number) {
+  let out: Part[] = []
+  for (let i = from; i < to; i++) {
+    let part = parts[i]
+    if (part instanceof SealedChunk) for (let inner of part.parts()) out.push(inner)
+    else out.push(part)
   }
-  return trees
-}
-
-function chunkTree(chunks: readonly ParsedChunk[], elements: readonly Element[], nodeSet: NodeSet) {
-  let from = chunks[0].from, to = chunks[chunks.length - 1].to, old = chunks[0].old
-  if (old && old.index == 0 && old.group.chunks.length == chunks.length &&
-      chunks.every((chunk, i) => chunk.old && chunk.old.group == old!.group && chunk.old.index == i))
-    return new TreeElement(old.group.tree, from)
-  let stored = chunks.map((chunk): TokenChunk => ({
-    from: chunk.from - from, length: chunk.to - chunk.from,
-    back: chunk.from - chunk.readFrom, ahead: chunk.readTo - chunk.from,
-    reads: chunk.reads.map(({what, type, found}): BelowRead => ({what, type, found})),
-    invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens: chunk.tokens, base: chunk.base,
-    collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups
-  }))
-  let only = elements.length == 1 ? elements[0] : null
-  let built = only instanceof TreeElement && only.type == Type.None && only.from == from && only.to == to ? only.tree
-    : new Buffer(nodeSet).writeElements(elements, -from).finish(Type.None, to - from)
-  return new TreeElement(new Tree(built.type, built.children, built.positions, built.length, [[tokenChunks, stored]]), from)
+  return out
 }
 
 function nonEmpty<T>(a: undefined | readonly T[]): a is readonly T[] {
@@ -1841,56 +1844,8 @@ for (let i = 1, name; name = Type[i]; i++) {
   })
 }
 
-// The types matched at the end of the openers in `tokens`, including
-// those chunks among them that became one tree element hide.
-function hiddenOpeners(tokens: readonly Part[]) {
-  let types: DelimiterType[] = []
-  let add = (type: DelimiterType) => { if (!types.includes(type)) types.push(type) }
-  for (let token of tokens) {
-    if (token instanceof ChunkElement) token.hides.forEach(add)
-    else if (token instanceof InlineDelimiter && token.type.resolve && (token.side & Mark.Open)) add(token.type)
-  }
-  return types
-}
-
-// A chunk of a long paragraph whose parts became one tree element,
-// with no node of its own (see `InlineContext.endChunk`). Content
-// taken across it needs its elements back. Those that hold a prebuilt
-// tree are kept, at their place when the chunk started at `base`,
-// since the chunk's tree holds only that tree's nodes. The others are
-// read back from the tree.
-class ChunkElement extends TreeElement {
-  constructor(tree: Tree, from: number, private readonly built: readonly Element[] | null, private readonly base: number,
-              // The types matched at the end of the openers it held
-              // before matching, which a lookup in a parse in one piece
-              // would see.
-              readonly hides: readonly DelimiterType[]) {
-    super(tree, from)
-  }
-
-  shifted(by: number): Element { return new ChunkElement(this.tree, this.from + by, this.built, this.base, this.hides) }
-
-  elements(): readonly Element[] {
-    let by = this.from - this.base
-    if (this.built) return by ? this.built.map(e => e.shifted(by)) : this.built
-    let out: Element[] = [], cursor = this.tree.cursor(IterMode.IncludeAnonymous)
-    if (cursor.firstChild()) {
-      do out.push(elementAt(cursor, this.from))
-      while (cursor.nextSibling())
-    }
-    return out
-  }
-}
-
-function elementAt(cursor: TreeCursor, offset: number): Element {
-  let type = cursor.type.id, from = cursor.from + offset, to = cursor.to + offset, children: Element[] = []
-  if (cursor.firstChild()) {
-    do children.push(elementAt(cursor, offset))
-    while (cursor.nextSibling())
-    cursor.parent()
-  }
-  return new Element(type, from, to, children)
-}
+// A part of the parts of a long paragraph's inline parse.
+type ChunkPart = Part | SealedChunk
 
 const Escapable = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
 
@@ -2236,7 +2191,7 @@ function parseLinkLabel(text: string, start: number, offset: number, requireNonW
 /// a parser should not keep what it read in one call for a later one.
 export class InlineContext {
   /// @internal
-  parts: Part[] = []
+  parts: ChunkPart[] = []
   // Indices into `parts` of the link and image starts added so far,
   // innermost last. An entry is stale once its slot in `parts` no
   // longer holds the delimiter (nulled or cut off by `takeContent`).
@@ -2270,19 +2225,15 @@ export class InlineContext {
   // below invalid.
   private reads: PartRead[] = []
   private invalidatesLinkStarts = false
-  // For each type matched at the end, how many of the finished chunks
-  // leave an opener of it open.
-  private openBelow = new Map<DelimiterType, number>()
   /// @internal
-  /// Whether a chunk whose parts nothing later can reach may become one
-  /// tree element (see `endChunk`).
-  collapse = true
+  /// Whether a chunk whose parts nothing later can reach may be sealed
+  /// (see `endChunk`).
+  seal = true
   /// @internal
-  /// Set once the parts hold a chunk that became one tree element.
-  /// Joining chunks keeps that element.
-  holdsCollapsed = false
+  /// Set once the parts hold a sealed chunk. Joining chunks keeps it.
+  holdsSealed = false
   // Whether the chunk being tokenized took in such a chunk by joining.
-  private joinedCollapsed = false
+  private joinedSealed = false
   // The types of the openers added to the parts so far that a search
   // looks for below its chunk. Openers taken away since stay in it.
   private openerTypes = new Set<DelimiterType>()
@@ -2293,8 +2244,8 @@ export class InlineContext {
   private openInChunk = 0
   /// @internal
   /// Set once an inline parser looked up an opener of a type matched at
-  /// the end that chunks becoming tree elements hide, or may hide: in
-  /// such a chunk, or below its own chunk while none do.
+  /// the end that sealed chunks hide, or may hide: in such a chunk, or
+  /// below its own chunk while chunks can't be sealed.
   looksUpMatched = false
 
   // The section's text. Parsers outside this package read it through
@@ -2574,14 +2525,11 @@ export class InlineContext {
   /// Match the delimiters in the parts from index `from` on, and
   /// return the elements that gives.
   resolveMarkers(from: number) {
-    return this.match(from).finish()
-  }
-
-  // A matcher that was given the parts from index `from` on.
-  private match(from: number) {
-    let matcher = new Matcher(this.parser.nodeTypeID)
-    for (let i = from; i < this.parts.length; i++) matcher.add(this.parts[i])
-    return matcher
+    let stack = new FrameStack(this.parser.nodeSet, this.parser.nodeTypeID), matcher = new Matcher(stack)
+    // Only a long paragraph's parse seals chunks, and it expands those
+    // past `from` before matching (see `expandChunks`).
+    for (let i = from; i < this.parts.length; i++) matcher.add(this.parts[i] as Part)
+    return stack.finish()
   }
 
   /// Find an opening delimiter of the given type. Returns `null` if
@@ -2596,14 +2544,14 @@ export class InlineContext {
       let part = this.parts[i]
       // A parse in one piece would see the openers such a chunk hides.
       // The parse starts over without them (see `tokenizeChunks`).
-      if (part instanceof ChunkElement && part.hides.includes(type)) {
+      if (part instanceof SealedChunk && part.hides.includes(type)) {
         this.looksUpMatched = true
         return null
       }
       if (part instanceof InlineDelimiter && part.type == type && (part.side & Mark.Open)) {
-        // Found below the chunk without chunks becoming tree elements,
-        // the opener may be one they would hide.
-        if (type.resolve && i < this.chunkPart && !this.collapse) this.looksUpMatched = true
+        // Found below the chunk while chunks are not sealed, the opener
+        // may be one a sealed chunk would hide.
+        if (type.resolve && i < this.chunkPart && !this.seal) this.looksUpMatched = true
         this.read(Below.Opener, type, i)
         this.useOpener(i)
         return i
@@ -2636,17 +2584,17 @@ export class InlineContext {
     return part instanceof InlineDelimiter ? part : null
   }
 
-  // Put the elements of each chunk from index `from` on that became
-  // one tree element back in its place, so that content taken from
-  // there holds the elements a parse in one piece gives. The parts
-  // after `from` are about to be cut, so moving them is safe.
+  // Put the tokens of each sealed chunk from index `from` on back in
+  // its place, so that content taken from there is matched as in a
+  // parse in one piece. The parts after `from` are about to be cut, so
+  // moving them is safe.
   private expandChunks(from: number) {
     for (let i = from; i < this.parts.length; i++) {
       let part = this.parts[i]
-      if (!(part instanceof ChunkElement)) continue
-      let elements = part.elements()
-      this.parts.splice(i, 1, ...elements)
-      i += elements.length - 1
+      if (!(part instanceof SealedChunk)) continue
+      let tokens = part.tokens()
+      this.parts.splice(i, 1, ...tokens)
+      i += tokens.length - 1
     }
   }
 
@@ -2673,7 +2621,7 @@ export class InlineContext {
     this.chunkStart = this.readFrom = this.readTo = pos
     this.chunkPart = this.parts.length
     this.reached = -1
-    this.invalidatesLinkStarts = this.joinedCollapsed = false
+    this.invalidatesLinkStarts = this.joinedSealed = false
     this.reads = []
     this.chunkOpeners.clear()
     this.openInChunk = 0
@@ -2696,13 +2644,12 @@ export class InlineContext {
 
   // Make the chunk before the one being tokenized part of it.
   private join(chunk: ParsedChunk) {
-    this.countOpenBelow(chunk, -1)
     this.chunkStart = chunk.from
     this.chunkPart = chunk.part
     this.markRead(chunk.readFrom, chunk.readTo)
     for (let read of chunk.reads) addRead(this.reads, read)
     if (chunk.invalidatesLinkStarts) this.invalidatesLinkStarts = true
-    if (chunk.collapsed) this.joinedCollapsed = true
+    if (chunk.holdsSealed) this.joinedSealed = true
   }
 
   /// @internal
@@ -2730,8 +2677,8 @@ export class InlineContext {
   /// Whether the chunk is long enough to end at `pos`. Past `ChunkSize`
   /// it waits for a place where it holds no open link start and no
   /// opener that a closer in it didn't close, so emphasis rarely crosses
-  /// its end and it can become one tree element. Past twice that, it
-  /// ends anyway.
+  /// its end and its matched nodes can stand for its tokens. Past twice
+  /// that, it ends anyway.
   longEnough(pos: number) {
     let length = pos - this.chunkStart
     if (length < ChunkSize) return false
@@ -2739,84 +2686,45 @@ export class InlineContext {
   }
 
   /// @internal
-  /// End the chunk at `pos`. Its emphasis is matched on its own, and
-  /// when every closer finds an opener there and no delimiter a later
-  /// part could use is left, its parts become one tree element.
-  /// Matching all the paragraph's parts then gives the same inside it,
-  /// since no closer in it reaches out and nothing outside can reach
-  /// in. Otherwise its tokens stay as they are, to be matched with the
-  /// rest.
+  /// End the chunk at `pos`. When nothing later in tokenizing can reach
+  /// its parts, it is sealed: one part stands for them all. Only a link
+  /// start, even one a nested link made invalid, can be reached from a
+  /// later chunk, by a `]`: an opener an extension looks up only above
+  /// its chunk can't be open here (see `mayEndChunk`), and a lookup of
+  /// one matched at the end that finds a sealed chunk starts the parse
+  /// over without sealing.
   endChunk(pos: number): ParsedChunk {
-    let start = this.chunkStart, part = this.chunkPart
-    let collapsing = this.collapsing(), unmatched = collapsing ? this.collapseParts(part, start, pos) : null
-    for (let type of unmatched || []) this.read(Below.LeftOpen, type, -1)
-    let chunk = {from: start, to: pos, part, readFrom: this.readFrom, readTo: this.readTo,
-                 reads: readsBelow(this.reads, part), invalidatesLinkStarts: this.invalidatesLinkStarts, tokens: this.parts.slice(part), base: start,
-                 collapsed: !!unmatched || this.joinedCollapsed, keptForLookups: !collapsing,
-                 openTypes: this.openTypesFrom(part), old: null}
-    this.countOpenBelow(chunk, 1)
-    return chunk
+    let start = this.chunkStart, part = this.chunkPart, sealing = this.sealing()
+    let sealed = sealing && !this.holdsLinkStart(part)
+    if (sealed) this.sealFrom(part, start)
+    return {from: start, to: pos, part, readFrom: this.readFrom, readTo: this.readTo,
+            reads: readsBelow(this.reads, part), invalidatesLinkStarts: this.invalidatesLinkStarts,
+            tokens: this.parts.slice(part), base: start, sealed, holdsSealed: sealed || this.joinedSealed,
+            keptForLookups: !sealing, old: null}
   }
 
-  // Whether chunks may become one tree element: not once an inline
-  // parser looked up an opener matched at the end.
-  private collapsing() { return this.collapse && !this.looksUpMatched }
+  // Whether chunks may be sealed: not once an inline parser looked up
+  // an opener matched at the end.
+  private sealing() { return this.seal && !this.looksUpMatched }
 
-  // Whether the parts from index `from` on hold one that a later part
-  // may reach (see `mayBeReached`) and that matching leaves as it is.
-  private holdsUnmatchable(from: number) {
+  // Whether the parts from index `from` on hold a link start.
+  private holdsLinkStart(from: number) {
     for (let i = from; i < this.parts.length; i++) {
       let part = this.parts[i]
-      if (part instanceof InlineDelimiter && mayBeReached(part) && !part.type.resolve) return true
+      if (part instanceof InlineDelimiter && isLinkStart(part.type)) return true
     }
     return false
   }
 
-  // Make the parts from index `part` on, which span `start` to `end`,
-  // one tree element, when nothing later can reach them: after matching
-  // they hold no part a later one may reach, and a closer that found no
-  // opener there finds none open in the chunks before either. Returns
-  // the types of those closers, or null when it didn't.
-  private collapseParts(part: number, start: number, end: number): readonly DelimiterType[] | null {
-    // Checking the parts matching won't change first spares matching.
-    if (part == this.parts.length || this.holdsUnmatchable(part)) return null
-    let tokens = this.parts.slice(part), hides = hiddenOpeners(tokens)
-    // A chunk joined to this one may have become one tree element
-    // already. Its elements are needed to build one from both, and it
-    // stays as it was if this one doesn't become one.
-    this.expandChunks(part)
-    let matcher = this.match(part), unmatched = matcher.failed
-    if (matcher.open || unmatched.some(type => this.openBelow.get(type))) {
-      this.parts.length = part
-      for (let token of tokens) this.parts.push(token)
-      return null
-    }
-    let elements = matcher.finish()
-    let tree = new Buffer(this.parser.nodeSet).writeElements(elements, -start).finish(Type.None, end - start)
+  // Replace the parts from index `part` on, which start at `start`, by
+  // one sealed chunk.
+  private sealFrom(part: number, start: number) {
+    let sealed = SealedChunk.of(this.parts.slice(part), start)
     this.parts.length = part
-    this.parts.push(new ChunkElement(tree, start, holdsTree(elements) ? elements : null, start, hides))
+    this.parts.push(sealed)
     while (this.scopeOpeners.length && this.scopeOpeners[this.scopeOpeners.length - 1] >= part) this.scopeOpeners.pop()
     this.firstScopeOpener = Math.min(this.firstScopeOpener, this.scopeOpeners.length)
-    this.holdsCollapsed = true
-    return unmatched
-  }
-
-  // The types of the openers matched at the end in the parts from index
-  // `from` on.
-  private openTypesFrom(from: number) {
-    let types: DelimiterType[] = []
-    for (let i = from; i < this.parts.length; i++) {
-      let part = this.parts[i]
-      if (part instanceof InlineDelimiter && part.type.resolve && (part.side & Mark.Open) && !types.includes(part.type))
-        types.push(part.type)
-    }
-    return types
-  }
-
-  // Count the openers a finished chunk leaves open for the chunks after
-  // it, or stop counting them when it is joined again.
-  private countOpenBelow(chunk: ParsedChunk, by: 1 | -1) {
-    for (let type of chunk.openTypes) this.openBelow.set(type, (this.openBelow.get(type) || 0) + by)
+    this.holdsSealed = true
   }
 
   // Record that the parse asked `what` (of `type`) about the parts and
@@ -2829,20 +2737,16 @@ export class InlineContext {
   // -1 when none does. `top` is the innermost link start. Openers are
   // only known by type, which may lie as low as the first part.
   private answer(read: BelowRead, top: number) {
-    switch (read.what) {
-      case Below.Opener: return this.openerTypes.has(read.type!) ? 0 : -1
-      case Below.LinkStart: return top
-      case Below.LeftOpen: return this.openBelow.get(read.type!) ? 0 : -1
-    }
+    return read.what == Below.Opener ? (this.openerTypes.has(read.type!) ? 0 : -1) : top
   }
 
   /// @internal
   /// Take the old token chunk `usable` as the chunk starting here, when
-  /// what it required of the link starts below still holds: add its
-  /// tokens, moved to their new place, after doing to the link starts
-  /// below what it did. Tokenizing its text would give the same parts,
-  /// since its parse read only text an edit left alone. Returns the
-  /// chunk, or null.
+  /// what its parse asked about the parts below still has the same
+  /// answers: add its tokens, moved to their new place, after doing to
+  /// the link starts below what it did. Tokenizing its text would give
+  /// the same parts, since its parse read only text an edit left alone.
+  /// Returns the chunk, or null.
   take(usable: UsableChunk): ParsedChunk | null {
     let {chunk, from} = usable, top = this.topLinkStart()
     // Only this parser stores token chunks, so their reads name its types.
@@ -2852,33 +2756,32 @@ export class InlineContext {
       if ((at > -1) != read.found) return null
       reads.push({what: read.what, type: read.type, found: read.found, at})
     }
-    if (chunk.collapsed && !this.collapse) return null
-    if (chunk.collapsed) this.holdsCollapsed = true
+    if (chunk.holdsSealed && !this.seal) return null
+    if (chunk.holdsSealed) this.holdsSealed = true
     if (chunk.invalidatesLinkStarts) this.invalidateOuterLinkStarts()
     // Only this parser stores token chunks, so their tokens are parts.
-    let by = from - chunk.base, part = this.parts.length, to = from + chunk.length, tokens = chunk.tokens as readonly Part[]
+    let by = from - chunk.base, part = this.parts.length, to = from + chunk.length, tokens = chunk.tokens as readonly ChunkPart[]
     for (let token of tokens) {
       if (token instanceof InlineDelimiter) {
         if (isLinkStart(token.type)) this.linkStarts.push(this.parts.length)
         this.noteOpener(token)
+      } else if (token instanceof SealedChunk) {
+        for (let type of token.hides) this.openerTypes.add(type)
       }
       this.parts.push(token && by ? token.shifted(by) : token)
     }
     let taken: ParsedChunk = {
       from, to, part, readFrom: from - chunk.back, readTo: from + chunk.ahead, reads,
       invalidatesLinkStarts: chunk.invalidatesLinkStarts, tokens, base: chunk.base,
-      collapsed: chunk.collapsed, keptForLookups: chunk.keptForLookups, openTypes: [], old: usable
+      sealed: chunk.sealed, holdsSealed: chunk.holdsSealed, keptForLookups: chunk.keptForLookups, old: usable
     }
-    // A chunk that kept its tokens only for a lookup that is gone may
-    // become one tree element now, and its group a new tree.
-    if (chunk.keptForLookups && this.collapsing()) {
-      let unmatched = this.collapseParts(part, from, to)
-      if (unmatched) reads = reads.concat(unmatched.map(type => ({what: Below.LeftOpen, type, found: false, at: -1})))
-      taken = {...taken, tokens: this.parts.slice(part), base: from, collapsed: !!unmatched, reads,
+    // A chunk that wasn't sealed only because of a lookup that is gone
+    // may be sealed now.
+    if (chunk.keptForLookups && this.sealing() && !this.holdsLinkStart(part)) {
+      this.sealFrom(part, from)
+      taken = {...taken, tokens: this.parts.slice(part), base: from, sealed: true, holdsSealed: true,
                keptForLookups: false, old: null}
     }
-    taken = {...taken, openTypes: this.openTypesFrom(part)}
-    this.countOpenBelow(taken, 1)
     return taken
   }
 
@@ -2930,10 +2833,9 @@ const none: readonly any[] = []
 const ChunkSize = 2048, ChunkedFrom = 4 * ChunkSize, MinChunk = ChunkSize / 4
 
 // What a parse can ask about the parts below the chunk it tokenizes,
-// besides using one of them: whether an opener of a type is open,
-// whether a link start is, and whether a finished chunk leaves an
-// opener of a type matched at the end open.
-const enum Below { Opener, LinkStart, LeftOpen }
+// besides using one of them: whether an opener of a type is open, and
+// whether a link start is.
+const enum Below { Opener, LinkStart }
 
 interface BelowRead {
   readonly what: Below
