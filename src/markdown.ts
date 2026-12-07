@@ -2249,7 +2249,19 @@ function parseLinkTitle(text: string, start: number, offset: number, cx?: Inline
   if (next != 39 && next != 34 && next != 40 /* '"\'(' */) return false
   let end = next == 40 ? 41 : next
   let close = cx ? cx.unescapedAfter(end, start + 1) : unescapedAfter(text, end, start + 1)
+  // A parenthesized title can't hold an unescaped `(`, so no closer
+  // after one makes it valid.
+  if (next == 40 && unescapedBefore(text, 40, start + 1, close < 0 ? text.length : close)) return false
   return close < 0 ? null : elt(Type.LinkTitle, start + offset, close + 1 + offset)
+}
+
+function unescapedBefore(text: string, ch: number, from: number, to: number) {
+  for (let pos = from; pos < to; pos++) {
+    let next = text.charCodeAt(pos)
+    if (next == ch) return true
+    if (next == 92 /* '\\' */) pos++
+  }
+  return false
 }
 
 // The first `ch` at or after `from` that no backslash escapes, or -1.

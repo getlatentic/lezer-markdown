@@ -3768,6 +3768,15 @@ c}
 {q:>} c}}
 `)
 
+  test("Doesn't parse a parenthesized definition title holding an unescaped parenthesis", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:(()}
+`)
+
+  test("Doesn't parse an inline link whose parenthesized title holds an unescaped parenthesis", `
+{P:{Ln:{L:[}a{L:]}}(/u (b(c))}
+`)
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
