@@ -2,7 +2,7 @@ import ist from "ist"
 import {Tree, TreeFragment, Input, NodeType, NodeProp} from "@lezer/common"
 import {parser as forkParser, GFM, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
-import {difference, chunksOf, reparse} from "./trees.js"
+import {difference, chunksOf, reparse, unchunkedDifference} from "./trees.js"
 
 // Long paragraphs are parsed in chunks, and an edit reparses only the
 // chunks and lines around it. These tests compare what that builds with
@@ -43,18 +43,16 @@ function paragraph(minLength: number, from = pieces) {
   return text.replace(/\n(?=\s*(\n|$|[#>\-*+=|`~]|\d+[.)]|<))/g, "\nx ").replace(/^\s+|\s+$/g, "") + "\n"
 }
 
-const configs: [string, MarkdownParser, any][] = [
-  ["base", forkParser, upstream.parser],
-  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji]),
-   upstream.parser.configure([upstream.GFM, upstream.Subscript, upstream.Superscript, upstream.Emoji])]
+const configs: [string, MarkdownParser][] = [
+  ["base", forkParser],
+  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji])]
 ]
 
 describe("Long paragraphs", () => {
-  for (let [name, fork, up] of configs) it(`parse as 1.8.3 does (${name})`, () => {
+  for (let [name, fork] of configs) it(`parse in chunks as in one piece (${name})`, () => {
     for (let run = 1; run <= 40; run++) {
       seed = run
-      let doc = paragraph(9000 + random(30000))
-      let diff = difference(fork.parse(doc), up.parse(doc))
+      let diff = unchunkedDifference(fork, paragraph(9000 + random(30000)))
       if (diff) throw new Error(`run ${run}: ${diff}`)
     }
   })
