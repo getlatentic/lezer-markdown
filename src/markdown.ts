@@ -1669,6 +1669,7 @@ export class MarkdownParser extends Parser {
       let result = token(cx, next, pos)
       if (result >= 0) return result
     }
+    cx.textStepAt = pos
     return pos + 1
   }
 
@@ -1866,9 +1867,9 @@ const AutolinkStop = /[\s>]/g
 // index of the next run of the same length, or -1 while none is known.
 class BacktickRuns {
   private starts: number[] = []
-  private nextSame: number[] = []
-  // For each run length, the index of the last run of that length.
-  private lastOfSize: number[] = []
+  // For each run length, the indices in `starts` of the runs of that
+  // length, in order.
+  private ofSize: number[][] = []
   // The run the last question was about.
   private cursor = 0
   // The end of the last run indexed, or the first run's start.
@@ -1882,35 +1883,41 @@ class BacktickRuns {
     if (start < 0) { this.scanned = text.length; return false }
     let pos = start
     while (text.charCodeAt(pos) == 96 /* '`' */) pos++
-    let index = this.starts.length, prev = this.lastOfSize[pos - start]
-    if (prev != null) this.nextSame[prev] = index
+    let size = pos - start
+    ;(this.ofSize[size] || (this.ofSize[size] = [])).push(this.starts.length)
     this.starts.push(start)
-    this.nextSame.push(-1)
-    this.lastOfSize[pos - start] = index
     this.scanned = pos
     return true
   }
 
-  // The start of the next run as long as the run at `start`, or -1.
-  closeOf(start: number) {
+  // The start of the first run after the one holding `start` that is
+  // `size` long, or -1. An opener after an escaped backtick starts
+  // inside a run.
+  closeOf(start: number, size: number) {
     let {starts} = this
     // The parser asks from left to right; asking about a run before the
     // indexed ones starts over.
     if (start < (starts.length ? starts[0] : this.scanned)) {
       this.starts = starts = []
-      this.nextSame = []
-      this.lastOfSize = []
+      this.ofSize = []
       this.cursor = 0
       this.scanned = start
     }
     while (this.scanned <= start && this.indexRun()) {}
     let i = this.cursor
     if (i >= starts.length || starts[i] > start) i = 0
-    while (starts[i] < start) i++
+    while (i + 1 < starts.length && starts[i + 1] <= start) i++
     this.cursor = i
-    while (this.nextSame[i] < 0 && this.indexRun()) {}
-    let next = this.nextSame[i]
-    return next < 0 ? -1 : starts[next]
+    let runs: number[] | undefined
+    while (!(runs = this.ofSize[size]) || runs[runs.length - 1] <= i)
+      if (!this.indexRun()) return -1
+    let lo = 0, hi = runs.length - 1
+    while (lo < hi) {
+      let mid = (lo + hi) >> 1
+      if (runs[mid] > i) hi = mid
+      else lo = mid + 1
+    }
+    return starts[runs[lo]]
   }
 }
 
@@ -1954,7 +1961,10 @@ const DefaultInline: {[name: string]: (cx: InlineContext, next: number, pos: num
   },
 
   InlineCode(cx, next, start) {
-    if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96) return -1
+    // A backtick passed over as text before this one belongs to the
+    // same run, which didn't start a code span. One an escape took
+    // doesn't.
+    if (next != 96 /* '`' */ || start && cx.char(start - 1) == 96 && cx.textStepAt == start - 1) return -1
     let pos = start + 1
     while (cx.char(pos) == 96) pos++
     let size = pos - start, close = cx.closingBacktickRun(start - cx.rawOffset, size)
@@ -2204,6 +2214,12 @@ export class InlineContext {
   // invalid, so finishing a link only marks the ones above it.
   private linkStartsInvalidBelow = 0
   /// @internal
+  /// The last position no inline parser took, which is passed over as
+  /// text. A chunk never starts after a backtick, so a parser that
+  /// checks this only after finding one there never sees a value from
+  /// another chunk.
+  textStepAt = -1
+  /// @internal
   /// The last run of spaces the hard break parser scanned.
   spaceRunFrom = -1
   /// @internal
@@ -2436,10 +2452,10 @@ export class InlineContext {
   /// @internal
   /// The text-relative start of the next run of as many backticks as
   /// the run starting at the text-relative position `start`, or -1.
-  /// `start` must begin a run of `size` backticks.
+  /// `size` backticks must follow `start`, ending a run.
   closingBacktickRun(start: number, size: number) {
     let runs = this.backtickRuns || (this.backtickRuns = new BacktickRuns(this.src, start))
-    let close = runs.closeOf(start)
+    let close = runs.closeOf(start, size)
     this.markRead(start + this.rawOffset, close < 0 ? this.textEnd + 1 : close + size + this.rawOffset + 1)
     return close
   }

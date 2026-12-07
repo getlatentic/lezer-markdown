@@ -3674,6 +3674,22 @@ describe("Custom Markdown tests", () => {
 {q:>} {P:e}}
 `)
 
+  test("Starts a code span right after an escaped backtick", `
+{P:{Esc:\\\`}{C:{c:\`} {c:\`}}a\`}
+`)
+
+  test("Closes a code span opened inside a run of backticks after an escape", `
+{P:{Esc:\\\`}{C:{c:\`\`}a\`\`\`b{c:\`\`}}}
+`)
+
+  test("Closes a code span opened inside a run of backticks a failed span indexed", `
+{P:\`\`a {Esc:\\\`}{C:{c:\`\`\`}b{c:\`\`\`}}}
+`)
+
+  // A link without a destination refers to a label, which may be
+  // defined anywhere, so it is parsed as one whose label is defined. A
+  // label holds no unescaped bracket and isn't blank or longer than
+  // 999 characters, so no definition makes these links.
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
