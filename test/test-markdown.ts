@@ -3718,6 +3718,18 @@ describe("Custom Markdown tests", () => {
     }
   })
 
+  test("Doesn't parse a definition whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}o{L:]}}:(}
+`)
+
+  test("Doesn't parse an inline link whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}a{L:]}}(b(c )}
+`)
+
+  test("Parses a destination whose parentheses are balanced or escaped", `
+{P:{Ln:{L:[}a{L:]}{L:(}{URL:b(c)\\(}{L:)}}}
+`)
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")

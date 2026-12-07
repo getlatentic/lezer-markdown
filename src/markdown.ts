@@ -2159,12 +2159,14 @@ function parseURL(text: string, start: number, offset: number, cx?: InlineContex
     return null
   } else {
     let pos = cx ? cx.urlEnd(start) : urlEnd(text, start)
+    if (pos < 0) return false
     return pos > start ? elt(Type.URL, start + offset, pos + offset) : pos == text.length ? null : false
   }
 }
 
 // Where a link destination starting at `start` ends: at the first
-// whitespace, or at a `)` that closes no `(` opened after `start`.
+// whitespace, or at a `)` that closes no `(` opened after `start`. -1
+// when a `(` in it is left open, which makes it no destination.
 function urlEnd(text: string, start: number) {
   let depth = 0, pos = start
   for (let escaped = false; pos < text.length; pos++) {
@@ -2182,7 +2184,7 @@ function urlEnd(text: string, start: number) {
       escaped = true
     }
   }
-  return pos
+  return depth ? -1 : pos
 }
 
 function parseLinkTitle(text: string, start: number, offset: number, cx?: InlineContext): null | false | Element {
@@ -2426,11 +2428,11 @@ export class InlineContext {
 
   /// @internal
   /// The text-relative end of a link destination starting at `start`,
-  /// as `urlEnd` finds it. Each group in parentheses is scanned once
-  /// and jumped over by later scans.
+  /// or -1, as `urlEnd` finds them. Each group in parentheses is
+  /// scanned once and jumped over by later scans.
   urlEnd(start: number) {
     let text = this.src, stops = this.parenStops || (this.parenStops = new Map)
-    let open: number[] = [], pos = start, escaped = false
+    let open: number[] = [], pos = start, escaped = false, unclosed = false
     for (; pos < text.length; pos++) {
       let ch = text.charCodeAt(pos)
       if (space(ch)) break
@@ -2440,7 +2442,7 @@ export class InlineContext {
         let stop = stops.get(pos)
         if (stop == null) open.push(pos)
         else if (text.charCodeAt(stop) == 41 /* ')' */) pos = stop
-        else { pos = stop; break }
+        else { pos = stop; unclosed = true; break }
       } else if (ch == 41 /* ')' */) {
         if (!open.length) break
         stops.set(open.pop()!, pos)
@@ -2450,7 +2452,7 @@ export class InlineContext {
     }
     for (let o of open) stops.set(o, pos)
     this.markRead(start + this.rawOffset, pos + this.rawOffset + 1)
-    return pos
+    return unclosed || open.length ? -1 : pos
   }
 
   // The last search per character for `unescapedAfter`.
