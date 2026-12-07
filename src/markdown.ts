@@ -697,6 +697,13 @@ class LinkReferenceParser implements LeafBlockParser {
   start: number
   // The character that closes the open title, or -1.
   titleCloser = -1
+  // While a title that starts on a line after the URL is open, the
+  // content length at the end of the URL's line, where the reference
+  // ends if the title doesn't close validly. Otherwise -1.
+  fallback = -1
+  // The leaf holding the rest of the paragraph once the reference ended
+  // before the lines its title was read from.
+  rest: LeafBlock | null = null
 
   constructor(leaf: LeafBlock) {
     this.start = leaf.start
@@ -706,11 +713,12 @@ class LinkReferenceParser implements LeafBlockParser {
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
     if (this.stage == RefStage.Failed) return false
     let text = line.scrub()
-    if (this.titleCloser > -1 && unescapedAfter(text, this.titleCloser, 0) < 0) return false
+    if (this.titleCloser > -1 && unescapedAfter(text, this.titleCloser, 0) < 0)
+      return this.fallback > -1 && setextUnderline(cx, line) > -1 && this.completeBefore(cx, leaf, this.fallback)
     let content = leaf.content + "\n" + text
     let finish = this.advance(content)
-    if (finish > -1 && finish < content.length) return this.complete(cx, leaf, finish)
-    return false
+    if (finish < 0 || finish == content.length) return false
+    return finish < leaf.content.length ? this.completeBefore(cx, leaf, finish) : this.complete(cx, leaf, finish)
   }
 
   settledKey() { return this.stage == RefStage.Failed ? "" : null }
@@ -718,12 +726,26 @@ class LinkReferenceParser implements LeafBlockParser {
   finish(cx: BlockContext, leaf: LeafBlock) {
     if ((this.stage == RefStage.Link || this.stage == RefStage.Title) && skipSpace(leaf.content, this.pos) == leaf.content.length)
       return this.complete(cx, leaf, leaf.content.length)
-    return false
+    if (this.fallback < 0) return false
+    this.completeBefore(cx, leaf, this.fallback)
+    cx.finishLeaf(this.rest!)
+    return true
   }
 
   complete(cx: BlockContext, leaf: LeafBlock, len: number) {
-    cx.addLeafElement(leaf, elt(Type.LinkReference, this.start, this.start + len, this.elts))
+    cx.addLeafElement(leaf, this.reference(len))
     return true
+  }
+
+  // End the reference at `len`, before lines of the leaf that then
+  // start the rest of the paragraph.
+  completeBefore(cx: BlockContext, leaf: LeafBlock, len: number) {
+    this.rest = cx.splitLeaf(leaf, this.reference(len))
+    return true
+  }
+
+  reference(len: number) {
+    return elt(Type.LinkReference, this.start, this.start + len, this.elts)
   }
 
   nextStage(elt: Element | null | false) {
@@ -749,7 +771,7 @@ class LinkReferenceParser implements LeafBlockParser {
       } else if (this.stage == RefStage.Label) {
         if (!this.nextStage(parseURL(content, skipSpace(content, this.pos), this.start))) return -1
       } else if (this.stage == RefStage.Link) {
-        this.titleCloser = -1
+        this.titleCloser = this.fallback = -1
         let skip = skipSpace(content, this.pos), title: Element | null | false = false
         if (skip > this.pos) {
           title = parseLinkTitle(content, skip, this.start)
@@ -762,16 +784,17 @@ class LinkReferenceParser implements LeafBlockParser {
           }
         }
         // Without a title, the reference ends at the URL's line, when
-        // only space follows the URL there. Otherwise only a title
-        // opened on that line and closed on a later one can end it.
+        // only space follows the URL there. A title still open may
+        // close on a later line and end it there instead.
         let end = lineEnd(content, this.pos)
-        if (end > -1) return end < content.length ? end : -1
         if (title === null) {
           let open = content.charCodeAt(skip)
           this.titleCloser = open == 40 /* '(' */ ? 41 /* ')' */ : open
-        } else {
-          this.stage = RefStage.Failed
+          this.fallback = end
+          return -1
         }
+        if (end > -1) return end < content.length ? end : -1
+        this.stage = RefStage.Failed
         return -1
       } else { // RefStage.Title
         return lineEnd(content, this.pos)
@@ -789,9 +812,15 @@ function lineEnd(text: string, pos: number) {
   return pos
 }
 
+// The end of the setext heading underline on `line` that a paragraph
+// in the innermost open block can take, or -1.
+function setextUnderline(cx: BlockContext, line: Line) {
+  return line.depth < cx.stack.length ? -1 : isSetextUnderline(line)
+}
+
 class SetextHeadingParser implements LeafBlockParser {
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
-    let underline = line.depth < cx.stack.length ? -1 : isSetextUnderline(line)
+    let underline = setextUnderline(cx, line)
     let next = line.next
     if (underline < 0) return false
     let underlineMark = elt(Type.HeaderMark, cx.lineStart + line.pos, cx.lineStart + underline)
@@ -965,7 +994,11 @@ export class BlockContext implements PartialParse {
   // Start a leaf block at the current line's content.
   private startLeaf(rest: boolean) {
     let {line} = this
-    let leaf = new LeafBlock(this.lineStart + line.pos, line.text.slice(line.pos))
+    return this.leafAt(this.lineStart + line.pos, line.text.slice(line.pos), rest)
+  }
+
+  private leafAt(start: number, content: string, rest: boolean) {
+    let leaf = new LeafBlock(start, content)
     leaf.rest = rest
     for (let parse of this.parser.leafBlockParsers) if (parse) {
       let parser = parse!(this, leaf)
@@ -987,8 +1020,16 @@ export class BlockContext implements PartialParse {
       if (!line.codeIndented) {
         for (let stop of this.parser.endLeafBlock) if (stop(this, line, leaf)) break lines
       }
-      for (let parser of leaf.parsers) if (parser.nextLine(this, line, leaf)) {
+      for (let i = 0; i < leaf.parsers.length; i++) if (leaf.parsers[i].nextLine(this, line, leaf)) {
+        let parser = leaf.parsers[i]
         if (!(parser instanceof LinkReferenceParser)) return null
+        // The definition ended before lines already read, which start
+        // the rest of the paragraph. This line continues that.
+        if (parser.rest) {
+          leaf = parser.rest
+          i = -1
+          continue
+        }
         // Under definitions alone, a `---` line underlines no heading,
         // so it is a thematic break, which interrupts a paragraph.
         if (!line.codeIndented && isHorizontalRule(line, this, false) >= 0) return null
@@ -1219,6 +1260,21 @@ export class BlockContext implements PartialParse {
     this.addLeaf(leaf, this.buffer
       .writeElements(injectMarks(elt.children, leaf.marks), -elt.from)
       .finish(elt.type, elt.to - elt.from), elt.from)
+  }
+
+  /// @internal
+  /// Add `elt`, which ends before a line break in `leaf`'s content, and
+  /// return a leaf holding the content after that break.
+  splitLeaf(leaf: LeafBlock, elt: Element): LeafBlock {
+    let start = skipSpace(leaf.content, elt.to - leaf.start + 1)
+    let marks = leaf.marks, i = 0
+    while (i < marks.length && marks[i].to <= elt.to) i++
+    leaf.marks = marks.slice(0, i)
+    this.addLeafElement(leaf, elt)
+    for (; i < marks.length && marks[i].to <= leaf.start + start; i++) this.addNode(marks[i].type, marks[i].from, marks[i].to)
+    let rest = this.leafAt(leaf.start + start, leaf.content.slice(start), true)
+    rest.marks = marks.slice(i)
+    return rest
   }
 
   // Add a tree built from a leaf, with `props` and the mark of the rest

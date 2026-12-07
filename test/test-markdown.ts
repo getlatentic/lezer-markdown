@@ -3730,6 +3730,44 @@ describe("Custom Markdown tests", () => {
 {P:{Ln:{L:[}a{L:]}{L:(}{URL:b(c)\\(}{L:)}}}
 `)
 
+  test("Parses a definition title that starts on a later line and spans lines", `
+{LR:{LL:[x]}{L::} {URL:/u}
+{LT:'b
+c'}}
+`)
+
+  test("Ends a definition before a title on later lines that junk follows", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c' d}
+`)
+
+  test("Ends a definition before an unclosed title on later lines", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c}
+
+{P:d}
+`)
+
+  test("Underlines the rest of a paragraph after a definition whose title doesn't close", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{SH1:'b
+{h:===}}
+`)
+
+  test("Parses a definition title on later lines in a quote", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}
+{q:>} {LT:'b
+{q:>} c'}}}
+`)
+
+  test("Ends a definition in a quote before a title on later lines that doesn't close", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}}
+{q:>} {P:'b
+{q:>} c}}
+`)
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
