@@ -1,5 +1,6 @@
 import {InlineContext, BlockContext, MarkdownConfig,
-        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd} from "./markdown"
+        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd, restartsLeaf, startsBlock,
+        underlinesLeaf} from "./markdown"
 import {tags as t} from "@lezer/highlight"
 
 const StrikethroughDelim = {resolve: "Strikethrough", mark: "StrikethroughMark"}
@@ -41,7 +42,9 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
 
   for (let i = startI; i < line.length; i++) {
     let next = line.charCodeAt(i)
-    if (next == 124 /* '|' */ && !esc) {
+    // GitHub's parser escapes a pipe after any backslash, even one that is
+    // itself escaped.
+    if (next == 124 /* '|' */ && line.charCodeAt(i - 1) != 92 /* '\\' */) {
       if (!first || cellStart > -1) count++
       first = false
       if (elts) {
@@ -62,46 +65,98 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
   return count
 }
 
-function hasPipe(str: string, start: number) {
-  for (let i = start; i < str.length; i++) {
-    let next = str.charCodeAt(i)
-    if (next == 124 /* '|' */) return true
-    if (next == 92 /* '\\' */) i++
-  }
-  return false
+// A delimiter row with only a leading pipe, or none, has one column. A
+// colon tells one without pipes from a heading underline or a thematic
+// break.
+const delimiterLine = /^\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$|^\|\s*:?-+:?\s*$|^(:-+:?|-+:)\s*$/
+
+// Whether a line's content, after its container markup, is a
+// delimiter row.
+function isDelimiterRow(content: string) {
+  let first = content.charCodeAt(0)
+  return (first == 45 || first == 58 || first == 124 /* '-:|' */) && delimiterLine.test(content)
 }
 
-const delimiterLine = /^(?:\s*>)*(?:\s*\|)?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$/
+// Whether a line can be a delimiter row, as a check on its raw text
+// that is cheaper than reading the line through its blocks.
+const delimiterShaped = /^[\s>]*[-:|][-:|\s]*$/
+
+// Whether a line that continues every block it is in is a delimiter
+// row.
+function isDelimiterLine(line: Line) {
+  return !line.codeIndented && isDelimiterRow(line.text.slice(line.pos))
+}
+
+// The cells of a header line. On a lazy line, GitHub's parser keeps the
+// indentation, and indentation before a leading pipe is a cell. A line's
+// depth leaves out the blocks it opens, so a line is lazy only when the
+// first block it doesn't continue started before it.
+function headerCells(cx: BlockContext, line: Line) {
+  let lazy = line.depth < cx.depth && cx.stack[line.depth].from < cx.lineStart
+  let cells = parseRow(cx, line.text, line.pos)
+  return lazy && line.pos > line.basePos && line.next == 124 /* '|' */ ? cells + 1 : cells
+}
 
 class TableParser implements LeafBlockParser {
   // Null means we haven't seen the second line yet, false means this
   // isn't a table, and an array means this is a table and we've
   // parsed the given rows so far.
   rows: false | null | Element[] = null
+  // Whether a delimiter row that made no table was read after the
+  // paragraph's first line. No table starts in the paragraph after
+  // that one, as in GitHub's parser. The part of the paragraph before
+  // a link reference definition counts.
+  blocked: boolean
+
+  // The header's cells, when the leaf starts on the current line, which
+  // is its header line.
+  constructor(previous: LeafBlock | null, readonly headerCells: number | null) {
+    let before = previous?.parsers.find(p => p instanceof TableParser) as TableParser | undefined
+    this.blocked = !!before?.blocked
+  }
 
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
+    // A lazy continuation line is paragraph text, which can't be part
+    // of a table.
+    let lazy = line.depth < cx.depth
     if (this.rows == null) { // Second line
       this.rows = false
-      let lineText
-      if ((line.next == 45 || line.next == 58 || line.next == 124 /* '-:|' */) &&
-          delimiterLine.test(lineText = line.text.slice(line.pos))) {
+      if (!lazy && !this.blocked && isDelimiterLine(line)) {
         let firstRow: Element[] = [], firstCount = parseRow(cx, leaf.content, 0, firstRow, leaf.start)
-        if (firstCount == parseRow(cx, lineText, 0))
+        if ((this.headerCells ?? firstCount) == parseRow(cx, line.text, line.pos)) {
           this.rows = [cx.elt("TableHeader", leaf.start, leaf.start + leaf.content.length, firstRow),
                        cx.elt("TableDelimiter", cx.lineStart + line.pos, cx.lineStart + line.text.length)]
+          // The leaf is a table now, so a line such as `===` is a row,
+          // not a heading underline.
+          leaf.parsers = [this]
+          return false
+        }
+        this.blocked = true
       }
     } else if (this.rows) { // Line after the second
+      // The table ends before a lazy line, which is read on its own,
+      // before any block, even one that can't interrupt a paragraph,
+      // and before a line with no cells.
+      if (lazy || startsBlock(cx, line)) return this.finish(cx, leaf)
       let content: Element[] = []
-      parseRow(cx, line.text, line.pos, content, cx.lineStart)
+      if (!parseRow(cx, line.text, line.pos, content, cx.lineStart)) return this.finish(cx, leaf)
       this.rows.push(cx.elt("TableRow", cx.lineStart + line.pos, cx.lineStart + line.text.length, content))
+    } else if (!this.blocked && !lazy && isDelimiterLine(line)) {
+      this.blocked = true
     }
     return false
   }
 
-  // Once the second line showed this isn't a table, the parser does
-  // nothing, but its presence turns off the check for a table starting
-  // inside the paragraph.
-  settledKey() { return this.rows === false ? "t" : null }
+  // Once the second line showed this isn't a table, the parser only
+  // looks for a delimiter row that blocks later tables.
+  settledKey() { return this.rows !== false ? null : this.blocked ? "b" : "t" }
+
+  // Whether the leaf is a table, or no table starts in it at or after
+  // the current line: one before blocked it, or the current line is a
+  // delimiter row that makes the leaf a table or blocks it.
+  holds(cx: BlockContext, line: Line) {
+    return this.rows ? true : this.blocked || line.depth >= cx.depth && isDelimiterLine(line)
+  }
 
   finish(cx: BlockContext, leaf: LeafBlock) {
     if (!this.rows) return false
@@ -129,13 +184,20 @@ export const Table: MarkdownConfig = {
   ],
   parseBlock: [{
     name: "Table",
-    leaf(_, leaf) { return hasPipe(leaf.content, 0) ? new TableParser : null },
-    endLeaf: lineLocalEnd((cx: BlockContext, line: Line, leaf: LeafBlock) => {
-      if (leaf.parsers.some(p => p instanceof TableParser) || !hasPipe(line.text, line.basePos)) return false
-      let next = cx.peekLine()
-      return delimiterLine.test(next) && parseRow(cx, line.text, line.basePos) == parseRow(cx, next, line.basePos)
-    }),
-    before: "SetextHeading"
+    leaf(cx, leaf) {
+      return new TableParser(leaf.previous, leaf.start >= cx.lineStart ? headerCells(cx, cx.line) : null)
+    },
+    // A line of a paragraph followed by a delimiter row in the same
+    // blocks is the header of a table that ends the paragraph, as
+    // paragraph text, even where it would otherwise start a block.
+    endLeaf: lineLocalEnd(restartsLeaf((cx: BlockContext, line: Line, leaf: LeafBlock) => {
+      if (leaf.parsers.some(p => p instanceof TableParser && p.holds(cx, line)) ||
+          !delimiterShaped.test(cx.peekLine()) || underlinesLeaf(cx, line, leaf)) return false
+      let next = cx.peekContinuedLine()
+      return !!next && isDelimiterLine(next) && !startsBlock(cx, next, true) &&
+        headerCells(cx, line) == parseRow(cx, next.text, next.pos)
+    })),
+    before: "LinkReference"
   }]
 }
 

@@ -1299,6 +1299,11 @@ foo
 {LR:{LL:[foo]}{L::} {URL:/url}}
 `)
 
+  test("Link reference definitions (quoted, before a thematic break)", `
+{Q:{q:>} {LR:{LL:[b]}{L::} {URL:/v}}
+{q:>} {HR:---}}
+`)
+
   test("Paragraphs (example 189)", `
 {P:aaa}
 

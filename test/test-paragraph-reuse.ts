@@ -811,6 +811,7 @@ describe("Chunks of a long paragraph", () => {
 // Positions the inline parsers are run at.
 let inlineSteps = 0
 const counting = forkParser.configure({parseInline: [{name: "Count", parse() { inlineSteps++; return -1 }}]})
+const countingGFM = counting.configure(GFM)
 
 // A document that counts the lines the block parser reads from it.
 class LineCountingInput implements Input {
@@ -829,14 +830,14 @@ class LineCountingInput implements Input {
 // The inline steps and line reads inserting `insert` at `at` (a
 // fraction of the document) costs in a paragraph of `size` characters.
 function workForEdit(size: number, at: number, insert = "x", prefix = "",
-                     body = (size: number) => paragraph(size, closedPieces)) {
+                     body = (size: number) => paragraph(size, closedPieces), parser = counting) {
   seed = 7
-  let doc = prefix + body(size), tree = counting.parse(doc)
+  let doc = prefix + body(size), tree = parser.parse(doc)
   let pos = at ? doc.indexOf(" ", Math.floor(doc.length * at)) : 0
   let input = new LineCountingInput(doc.slice(0, pos) + insert + doc.slice(pos))
   inlineSteps = 0
-  let result = reparse(counting, tree, doc, input, pos, pos, insert), work = {steps: inlineSteps, lines: input.lines}
-  ist(difference(result, counting.parse(input.text)), null)
+  let result = reparse(parser, tree, doc, input, pos, pos, insert), work = {steps: inlineSteps, lines: input.lines}
+  ist(difference(result, parser.parse(input.text)), null)
   return work
 }
 
@@ -872,6 +873,16 @@ describe("A key in a long paragraph", () => {
       ist(small.steps, oneChunk, "<")
       ist(large.steps, small.steps * 2, "<")
     })
+
+  // The third line is a delimiter row that makes no table, so no table
+  // starts in the paragraph after it. The table parser's state changes
+  // there, after the second line settled it once.
+  it("reads about the same lines in 100 KB and 1 MB after a delimiter row that blocks tables", () => {
+    let small = workForEdit(100_000, 0.5, "x", "x\nw\n-|-\n", undefined, countingGFM)
+    let large = workForEdit(1_000_000, 0.5, "x", "x\nw\n-|-\n", undefined, countingGFM)
+    ist(small.lines, 100, "<")
+    ist(large.lines, small.lines * 2, "<")
+  }).timeout(20_000)
 
   for (let [name, unit, prefix] of [
     ["more than 16 open link starts", "plain words that close nothing here\n", "a [b c\n".repeat(17)],

@@ -562,6 +562,53 @@ function foo() {
     compareTree(tree2, parser.parse(doc2))
   })
 
+  // A table header line can end a paragraph without starting a block of
+  // its own, so reuse can't stop at the end of the paragraph before it.
+  it("doesn't stop reuse before a table that starts inside a paragraph", () => {
+    let p = parser.configure(GFM)
+    let doc = "a\n    |a|b|\n|-|-|\nx", at = doc.length - 1, doc2 = doc.slice(0, at) + "y"
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at + 1, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph it drops", () => {
+    let p = parser.configure(GFM)
+    let doc = "> a|b\n- a|b\n> - a|b\n- a|b\n> a|b\n> -|-\naa|bb\n    a|b\n-|-\n\ta|b\na\n1. a\n- x"
+    let at = 67, doc2 = doc.slice(0, at) + "=" + doc.slice(at)
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("starts or stops a table in a long paragraph when an edit changes a delimiter row that blocks it", () => {
+    let p = parser.configure(GFM), words = "some words here\n".repeat(1000)
+    let cases: [string, string, string][] = [
+      // The failed delimiter row on the second line goes, or comes.
+      ["x\n-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\n-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"],
+      // The same, on a line after the table parser settled.
+      ["x\nw\n" + words + "-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\nw\n" + words + "-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"]
+    ]
+    for (let [doc, from, to] of cases) {
+      let at = doc.indexOf(from), doc2 = doc.slice(0, at) + to + doc.slice(at + from.length)
+      for (let gap of [0, 128]) {
+        let fragments = TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                  [{fromA: at, toA: at + from.length, fromB: at, toB: at + to.length}], gap)
+        compareTree(p.parse(doc2, fragments), p.parse(doc2))
+      }
+    }
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph after a quote mark", () => {
+    let p = parser.configure(GFM)
+    let doc = "> > ---\n> > c\n> :\n> > :-\n" + "y".repeat(200), at = doc.length
+    let tree2 = p.parse(doc + "z", TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                             [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, p.parse(doc + "z"))
+  })
+
   it("reuses the items before an edit in a tight list", () => {
     let doc = "- top\n" + Array.from({length: 2000}, (_, i) => `  - item ${i} with *some* text\n`).join("")
     let tree = parser.parse(doc), at = doc.indexOf("\n", doc.length >> 1)

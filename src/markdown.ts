@@ -192,6 +192,15 @@ export class LeafBlock {
   /// Whether the block holds the rest of a paragraph after a link
   /// reference definition.
   rest = false
+  /// @internal
+  /// The link reference definitions the paragraph began with, when the
+  /// block holds the rest of it. They are added with the block, unless
+  /// a table header ends the paragraph first, which makes them text.
+  held: HeldDefinitions | null = null
+  /// @internal
+  /// The leaf holding the paragraph's lines before a link reference
+  /// definition ended, when this one holds the lines after it.
+  previous: LeafBlock | null = null
 
   /// @internal
   constructor(
@@ -200,6 +209,17 @@ export class LeafBlock {
     /// The block's text content.
     public content: string
   ) {}
+}
+
+// Link reference definitions waiting for the end of their paragraph,
+// with the paragraph's text and marks up to the block after them.
+interface HeldDefinitions {
+  from: number
+  content: string
+  marks: Element[]
+  // Each definition's own leaf, with the marks inside it, and the
+  // marks between it and the next.
+  definitions: {leaf: LeafBlock, elt: Element, after: Element[]}[]
 }
 
 // The columns of indentation that make a line code text.
@@ -498,6 +518,18 @@ function isHTMLBlock(line: Line, _cx: BlockContext, breaking: boolean) {
   return -1
 }
 
+/// @internal
+/// Whether a line starts a built-in block, either where no paragraph
+/// is open to continue it or, when `interrupting` is true, in place of
+/// the next line of an open paragraph. Link reference definitions
+/// don't count, since only a paragraph holds those.
+export function startsBlock(cx: BlockContext, line: Line, interrupting = false) {
+  return !interrupting && line.codeIndented || isFencedCode(line) >= 0 || isBlockquote(line) ||
+    isAtxHeading(line) >= 0 || isHorizontalRule(line, cx, interrupting) >= 0 ||
+    isBulletList(line, cx, interrupting) >= 0 || isOrderedList(line, cx, interrupting) >= 0 ||
+    isHTMLBlock(line, cx, interrupting) >= 0
+}
+
 function getListIndent(line: Line, pos: number) {
   let indentAfter = line.countIndent(pos, line.pos, line.indent)
   let skipped = line.skipSpace(pos)
@@ -704,6 +736,9 @@ class LinkReferenceParser implements LeafBlockParser {
   // The leaf holding the rest of the paragraph once the reference ended
   // before the lines its title was read from.
   rest: LeafBlock | null = null
+  // The definitions held for the paragraph once the reference ended at
+  // the end of the lines read.
+  held: HeldDefinitions | null = null
 
   constructor(leaf: LeafBlock) {
     this.start = leaf.start
@@ -718,7 +753,9 @@ class LinkReferenceParser implements LeafBlockParser {
     let content = leaf.content + "\n" + text
     let finish = this.advance(content)
     if (finish < 0 || finish == content.length) return false
-    return finish < leaf.content.length ? this.completeBefore(cx, leaf, finish) : this.complete(cx, leaf, finish)
+    if (finish < leaf.content.length) return this.completeBefore(cx, leaf, finish)
+    this.held = cx.holdDefinition(leaf, this.reference(finish), leaf.content.length + 1)
+    return true
   }
 
   settledKey() { return this.stage == RefStage.Failed ? "" : null }
@@ -818,6 +855,13 @@ function setextUnderline(cx: BlockContext, line: Line) {
   return line.depth < cx.stack.length ? -1 : isSetextUnderline(line)
 }
 
+/// @internal
+/// Whether the leaf's heading parser reads the line as its underline,
+/// which ends the paragraph as a heading.
+export function underlinesLeaf(cx: BlockContext, line: Line, leaf: LeafBlock) {
+  return leaf.parsers.some(p => p instanceof SetextHeadingParser) && setextUnderline(cx, line) > -1
+}
+
 class SetextHeadingParser implements LeafBlockParser {
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
     let underline = setextUnderline(cx, line)
@@ -877,6 +921,32 @@ export function lineLocalEnd<F extends Function>(f: F): F {
   return f
 }
 
+// End-of-leaf checks after which the line goes on as paragraph text in
+// a leaf of its own, rather than starting a block. They also run on
+// lines indented as code.
+const leafRestarts = new WeakSet<Function>()
+
+/// @internal
+/// Mark an end-of-leaf check as one that starts a new leaf at the line.
+export function restartsLeaf<F extends Function>(f: F): F {
+  leafRestarts.add(f)
+  return f
+}
+
+// A leaf ended by a table header, which reads as paragraph text: the
+// link reference definitions its paragraph began with are text too.
+function paragraphText(leaf: LeafBlock) {
+  let {held} = leaf
+  if (!held) {
+    leaf.parsers = leaf.parsers.filter(p => !(p instanceof LinkReferenceParser))
+    return leaf
+  }
+  let text = new LeafBlock(held.from, held.content + leaf.content)
+  text.marks = held.marks.concat(leaf.marks)
+  text.rest = held.definitions[0].leaf.rest
+  return text
+}
+
 // The key naming a leaf's parsers when none of them will change state
 // again, or null.
 function settledKey(leaf: LeafBlock) {
@@ -897,7 +967,8 @@ export class BlockContext implements PartialParse {
   block: CompositeBlock
   /// @internal
   stack: CompositeBlock[]
-  private line = new Line()
+  /// @internal
+  readonly line = new Line()
   private atEnd = false
   private fragments: FragmentCursor | null
   /// @internal
@@ -992,14 +1063,15 @@ export class BlockContext implements PartialParse {
   }
 
   // Start a leaf block at the current line's content.
-  private startLeaf(rest: boolean) {
+  private startLeaf(rest: boolean, previous: LeafBlock | null = null) {
     let {line} = this
-    return this.leafAt(this.lineStart + line.pos, line.text.slice(line.pos), rest)
+    return this.leafAt(this.lineStart + line.pos, line.text.slice(line.pos), rest, previous)
   }
 
-  private leafAt(start: number, content: string, rest: boolean) {
+  private leafAt(start: number, content: string, rest: boolean, previous: LeafBlock | null = null) {
     let leaf = new LeafBlock(start, content)
     leaf.rest = rest
+    leaf.previous = previous
     for (let parse of this.parser.leafBlockParsers) if (parse) {
       let parser = parse!(this, leaf)
       if (parser) leaf.parsers.push(parser!)
@@ -1017,8 +1089,15 @@ export class BlockContext implements PartialParse {
     lines: while (this.nextLine()) {
       if (line.blank) break
       if (skip && this.takeKeptLines(leaf)) continue
-      if (!line.codeIndented) {
-        for (let stop of this.parser.endLeafBlock) if (stop(this, line, leaf)) break lines
+      for (let stop of this.parser.endLeafBlock) {
+        let restart = leafRestarts.has(stop)
+        if ((restart || !line.codeIndented) && stop(this, line, leaf)) {
+          if (!restart) break lines
+          this.finishLeaf(paragraphText(leaf))
+          for (let m of line.markers) this.addNode(m.type, m.from, m.to)
+          leaf = this.startLeaf(true)
+          continue lines
+        }
       }
       for (let i = 0; i < leaf.parsers.length; i++) if (leaf.parsers[i].nextLine(this, line, leaf)) {
         let parser = leaf.parsers[i]
@@ -1032,9 +1111,27 @@ export class BlockContext implements PartialParse {
         }
         // Under definitions alone, a `---` line underlines no heading,
         // so it is a thematic break, which interrupts a paragraph.
-        if (!line.codeIndented && isHorizontalRule(line, this, false) >= 0) return null
-        for (let m of line.markers) this.addNode(m.type, m.from, m.to)
-        leaf = this.startLeaf(true)
+        let held = parser.held!
+        if (!line.codeIndented && isHorizontalRule(line, this, false) >= 0) {
+          this.addDefinitions(held)
+          return null
+        }
+        let previous = leaf
+        // A line shaped like a heading underline fixes the definitions
+        // before it, as GitHub's parser does: no table header turns them
+        // into text after that.
+        if (!line.codeIndented && setextUnderline(this, line) > -1) {
+          this.addDefinitions(held)
+          for (let m of line.markers) this.addNode(m.type, m.from, m.to)
+          leaf = this.startLeaf(true, previous)
+          continue lines
+        }
+        // The rest of the paragraph starts after this line's markup, which
+        // its text holds as spaces.
+        held.content += line.scrub().slice(0, line.pos)
+        for (let m of line.markers) { held.marks.push(m); held.definitions[held.definitions.length - 1].after.push(m) }
+        leaf = this.startLeaf(true, previous)
+        leaf.held = held
         continue lines
       }
       leaf.content += "\n" + line.scrub()
@@ -1050,7 +1147,7 @@ export class BlockContext implements PartialParse {
   // those lines then continues the paragraph, as it did before. The
   // last line taken becomes the current line.
   private takeKeptLines(leaf: LeafBlock) {
-    if (leaf.settled == null && (leaf.settled = settledKey(leaf)) == null) return false
+    if ((leaf.settled = settledKey(leaf)) == null) return false
     if (!this.fragments) return false
     let {fragments} = this.fragments, start = this.lineStart, end = start + this.line.text.length
     // Look the old paragraph up once, at the first line whose line break
@@ -1142,6 +1239,26 @@ export class BlockContext implements PartialParse {
   peekLine() {
     let start = this.absoluteLineEnd + 1, rangeI = this.rangeMap.rangeAt(start)
     return this.scanLine(Math.max(start, this.ranges[rangeI].from), rangeI).text
+  }
+
+  /// @internal
+  /// The line after the current one, with its markup skipped, when it
+  /// continues every block the current line is in, or null when it is
+  /// a lazy continuation line or there is none.
+  peekContinuedLine() {
+    if (this.absoluteLineEnd >= this.to) return null
+    // The markup skipping functions update the blocks for the line they
+    // read, which this one isn't yet.
+    let saved = this.stack.map(block => [block.end, block.blank] as const)
+    let line = new Line(), continued = true
+    line.reset(this.peekLine())
+    for (; continued && line.depth < this.stack.length; line.depth++) {
+      let block = this.stack[line.depth]
+      continued = this.parser.skipContextMarkup[block.type](block, this, line)
+      line.forward()
+    }
+    this.stack.forEach((block, i) => { block.end = saved[i][0]; block.blank = saved[i][1] })
+    return continued ? line : null
   }
 
   private moveRangeI() {
@@ -1267,19 +1384,48 @@ export class BlockContext implements PartialParse {
   /// return a leaf holding the content after that break.
   splitLeaf(leaf: LeafBlock, elt: Element): LeafBlock {
     let start = skipSpace(leaf.content, elt.to - leaf.start + 1)
-    let marks = leaf.marks, i = 0
-    while (i < marks.length && marks[i].to <= elt.to) i++
-    leaf.marks = marks.slice(0, i)
-    this.addLeafElement(leaf, elt)
-    for (; i < marks.length && marks[i].to <= leaf.start + start; i++) this.addNode(marks[i].type, marks[i].from, marks[i].to)
-    let rest = this.leafAt(leaf.start + start, leaf.content.slice(start), true)
-    rest.marks = marks.slice(i)
+    let restMarks = leaf.marks.filter(m => m.from >= leaf.start + start)
+    let held = this.holdDefinition(leaf, elt, start)
+    let rest = this.leafAt(leaf.start + start, leaf.content.slice(start), true, leaf)
+    rest.marks = restMarks
+    rest.held = held
     return rest
+  }
+
+  /// @internal
+  /// Hold the definition `elt` that the leaf starts with until its
+  /// paragraph ends. The paragraph's text goes on at `start` in the
+  /// leaf's content, or on the next line when that is past its end.
+  holdDefinition(leaf: LeafBlock, elt: Element, start: number): HeldDefinitions {
+    let {marks} = leaf, i = 0, j
+    while (i < marks.length && marks[i].to <= elt.to) i++
+    for (j = i; j < marks.length && marks[j].to <= leaf.start + start; j++) {}
+    let after = marks.slice(i, j)
+    let held = leaf.held || {from: leaf.start, content: "", marks: [], definitions: []}
+    held.content += leaf.content.slice(0, start) + (start > leaf.content.length ? "\n" : "")
+    for (let k = 0; k < j; k++) held.marks.push(marks[k])
+    held.definitions.push({leaf, elt, after})
+    leaf.marks = marks.slice(0, i)
+    leaf.held = null
+    return held
+  }
+
+  /// @internal
+  addDefinitions(held: HeldDefinitions) {
+    for (let {leaf, elt, after} of held.definitions) {
+      this.addLeafElement(leaf, elt)
+      for (let m of after) this.addNode(m.type, m.from, m.to)
+    }
   }
 
   // Add a tree built from a leaf, with `props` and the mark of the rest
   // of a paragraph.
   private addLeaf(leaf: LeafBlock, tree: Tree, from: number, props: [NodeProp<any>, any][] = []) {
+    if (leaf.held) {
+      let {held} = leaf
+      leaf.held = null
+      this.addDefinitions(held)
+    }
     if (leaf.rest) props.push([restOfParagraph, true])
     if (props.length) tree = new Tree(tree.type, tree.children, tree.positions, tree.length, props)
     this.addNode(tree, from)
@@ -1322,7 +1468,8 @@ export class BlockContext implements PartialParse {
         OldParagraph.find(this.fragments.fragments, leaf.start, end, this.parser, Type.Paragraph, Type.Document)
       let {elements, chunks, looksUpMatched} = this.parser.parseInlineChunks(leaf.content, leaf.start, old ? old.chunks(leaf.start, end) : null)
       let props: [NodeProp<any>, any][] = [[parsedBy, this.parser], [tokenChunks, chunks]]
-      if (leaf.settled != null) props.push([settledLines, leaf.settled])
+      let settled = settledKey(leaf)
+      if (settled != null) props.push([settledLines, settled])
       if (looksUpMatched) props.push([looksUpMatchedProp, true])
       this.addLeaf(leaf, new Buffer(this.parser.nodeSet).writeElements(elements, -leaf.start)
         .finish(Type.Paragraph, leaf.content.length), leaf.start, props)
@@ -1523,9 +1670,10 @@ export interface LeafBlockParser {
   /// true.
   finish(cx: BlockContext, leaf: LeafBlock): boolean
   /// @internal
-  /// A key naming this parser's state when it will no longer change and
-  /// its effect on a line depends only on that line and the line after
-  /// it, or null.
+  /// A key naming this parser's state when its effect on a line
+  /// depends only on that line and the line after it, or null. The
+  /// state may change once more, to one with another key that ends the
+  /// block at no line the first one continued it at.
   settledKey?(): string | null
 }
 
@@ -3058,6 +3206,10 @@ class FragmentCursor {
     // The furthest place to stop once another node is taken, and how
     // far the nodes before each place read.
     let itemEnd = end, itemI = blockI, read = 0, itemRead = 0, endRead = 0, firstI = blockI
+    // The place to stop before the current one, for when the node after
+    // it holds the rest of a paragraph, and the end of the last block
+    // taken.
+    let prevEnd = end, prevI = blockI, prevRead = 0, takenTo = -1
     scan: for (;;) {
       // A node holds when the fragment kept everything its parse read.
       // A block from a tree without that record never holds. Don't
@@ -3067,12 +3219,14 @@ class FragmentCursor {
       let pos = cx.rangeMap.toRelative(cur.from - off), tree = cur.tree
       let nodeRead = (isBlockOrGroup(cur.type) ? cur.to + (tree && readsAhead(tree) || Infinity) : cur.to) - off
       let rest = !!tree && continuesParagraph(tree)
+      if (rest && end == takenTo) { end = prevEnd; blockI = prevI; endRead = prevRead }
       if (nodeRead > keptTo || rest && cx.block.children.length == firstI ||
           cur.type.isAnonymous && tree && (cur.to - cur.from > (pos - cx.block.from) >> 2 || lastBlockType(tree) < 0)) {
         if (cur.type.isAnonymous && cur.firstChild()) continue
         break
       }
       read = Math.max(read, nodeRead)
+      if (isBlockOrGroup(cur.type)) takenTo = cur.to - off
       if (cur.to - off <= cx.ranges[cx.rangeMap.rangeAt(cur.from - off)].to) { // Crosses no gap
         cx.block.addChild(tree!, pos - cx.block.from)
       } else {
@@ -3096,28 +3250,33 @@ class FragmentCursor {
       // definition's end is a place to stop in the same way, unless the
       // node after it holds the rest of its paragraph, which a parse
       // resuming there would read as the start of a block. Reuse can't
-      // start at such a node either. An indented code block's end is
-      // never a place to stop: its parse takes in the blank lines after
-      // it and hands their container marks to the line that ends it, so
-      // a parse resuming there would put those marks in the innermost
-      // open block. A stop must lie past the line, so a fragment whose
-      // offset is wrong can't move the parse backwards.
+      // start at such a node either. Nor can it stop before one: a
+      // table header line can end a paragraph that way too, so the stop
+      // falls back to the one before, until a later one. An indented
+      // code block's end is never a place to stop: its parse takes in
+      // the blank lines after it and hands their container marks to the
+      // line that ends it, so a parse resuming there would put those
+      // marks in the innermost open block. A stop must lie past the
+      // line, so a fragment whose offset is wrong can't move the parse
+      // backwards.
       if (isBlockOrGroup(cur.type)) {
         let blockEnd = cur.to - off
         let atLineEnd = blockEnd > start && (blockEnd >= cx.to ||
           this.input.read(blockEnd, blockEnd + 1) == "\n" && !cx.rangeMap.isInnerEnd(blockEnd))
         let last = cur.type.isAnonymous ? lastBlockType(tree!) : cur.type.id
         let endsItem = last == Type.ListItem || last == Type.LinkReference
-        if (!rest) {
-          end = itemEnd
-          blockI = itemI
-          endRead = itemRead
+        if (!rest && end != itemEnd) {
+          prevEnd = end; prevI = blockI; prevRead = endRead
+          end = itemEnd; blockI = itemI; endRead = itemRead
         }
         if (atLineEnd && last != Type.CodeBlock) {
           itemEnd = blockEnd
           itemI = cx.block.children.length
           itemRead = read
-          if (!endsItem) { end = itemEnd; blockI = itemI; endRead = itemRead }
+          if (!endsItem) {
+            prevEnd = end; prevI = blockI; prevRead = endRead
+            end = itemEnd; blockI = itemI; endRead = itemRead
+          }
         }
       }
       for (;;) {
