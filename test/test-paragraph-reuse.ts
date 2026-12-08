@@ -806,6 +806,19 @@ describe("Chunks of a long paragraph", () => {
     let doc = lines(250) + "end :smile\n"
     insertAndCompare(forkParser.configure([emoji]), doc, doc.length - 1, ":")
   })
+
+  it("depend on all the text after them when an inline parser reads cx.text", () => {
+    // `$` pairs with the next `$` anywhere in the paragraph.
+    let math: MarkdownConfig = {
+      defineNodes: ["Math"],
+      parseInline: [{name: "Math", parse(cx, next, pos) {
+        let close = next == 36 ? cx.text.indexOf("$", pos + 1 - cx.offset) : -1
+        return close < 0 ? -1 : cx.addElement(cx.elt("Math", pos, close + cx.offset + 1))
+      }}]
+    }
+    let doc = "start $ " + lines(250) + "end\n"
+    insertAndCompare(forkParser.configure([math]), doc, doc.length - 4, "$")
+  })
 })
 
 // Positions the inline parsers are run at.
