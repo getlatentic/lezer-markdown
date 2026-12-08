@@ -1,13 +1,12 @@
 import {Tree} from "@lezer/common"
-import {BacktickRuns} from "./backticks"
 import {Below, type BelowRead, type ChunkPart, ChunkSize, type ParsedChunk, type PartRead, addRead, readsBelow} from "./chunks"
 import {type DelimiterType, type Element, EmphasisAsterisk, EmphasisUnderscore, ImageStart, InlineDelimiter, LinkStart, Mark, type Part, TreeElement, elt, isLinkStart} from "./elements"
 import {FrameStack, Matcher} from "./emphasis"
-import {skipSpace, space} from "./line"
-import {unescapedAfter} from "./links"
+import {skipSpace} from "./line"
 import type {UsableChunk} from "./paragraphreuse"
 import type {MarkdownParser} from "./parser"
 import {SealedChunk} from "./sealed"
+import {TextSearches} from "./searches"
 
 /// Inline parsing functions get access to this context, and use it to
 /// read the content and emit syntax nodes. A long paragraph is parsed
@@ -158,114 +157,58 @@ export class InlineContext {
     return this.src.slice(from - this.rawOffset, to - this.rawOffset)
   }
 
-  // The last search per closer string: from where, and what it found.
-  private closers: {[closer: string]: {from: number, found: number}} = Object.create(null)
+  // Created on the first search, since most sections need none.
+  private textSearches: TextSearches | null = null
+
+  private get searches() {
+    return this.textSearches || (this.textSearches = new TextSearches(this.src))
+  }
 
   /// @internal
   /// The text-relative end of the first `closer` at or after the
-  /// text-relative position `from`, or -1. An unclosed opener makes
-  /// every later search for its closer fail, so a failed or found
-  /// result is reused by later searches it still answers.
+  /// text-relative position `from`, or -1.
   closerAfter(closer: string, from: number) {
-    let last = this.closers[closer], found
-    if (last && last.from <= from && (last.found < 0 || last.found >= from)) {
-      found = last.found
-    } else {
-      found = this.src.indexOf(closer, from)
-      this.closers[closer] = {from, found}
-    }
+    let found = this.searches.closerAfter(closer, from)
     let end = found < 0 ? -1 : found + closer.length
     this.markRead(from + this.rawOffset, end < 0 ? this.textEnd + 1 : end + this.rawOffset)
     return end
   }
 
-  // The last search per pattern for `firstMatchFrom`: from where, and
-  // what it found.
-  private searches = new Map<RegExp, {from: number, found: number}>()
-
   /// @internal
   /// The text-relative start of the first match of the global regexp
   /// `re` at or after `from`, or the text's length. `re` must match
-  /// a single character, so whether it matches at a position does not
-  /// depend on where the search starts, and the search reads up to and
-  /// including that character.
+  /// a single character, and the search reads up to and including it.
   firstMatchFrom(re: RegExp, from: number) {
-    let last = this.searches.get(re), found
-    if (last && last.from <= from && last.found >= from) {
-      found = last.found
-    } else {
-      re.lastIndex = from
-      let m = re.exec(this.src)
-      found = m ? m.index : this.src.length
-      this.searches.set(re, {from, found})
-    }
+    let found = this.searches.firstMatchFrom(re, from)
     this.markRead(from + this.rawOffset, found + this.rawOffset + 1)
     return found
   }
 
-  // For each `(` a destination scan has passed: the `)` closing it, or
-  // the whitespace or text end that stopped the scan inside it.
-  private parenStops: Map<number, number> | null = null
-
   /// @internal
   /// The text-relative end of a link destination starting at `start`,
-  /// or -1, as `urlEnd` finds them. Each group in parentheses is
-  /// scanned once and jumped over by later scans.
+  /// or -1, as `urlEnd` finds them.
   urlEnd(start: number) {
-    let text = this.src, stops = this.parenStops || (this.parenStops = new Map)
-    let open: number[] = [], pos = start, escaped = false, unclosed = false
-    for (; pos < text.length; pos++) {
-      let ch = text.charCodeAt(pos)
-      if (space(ch)) break
-      if (escaped) {
-        escaped = false
-      } else if (ch == 40 /* '(' */) {
-        let stop = stops.get(pos)
-        if (stop == null) open.push(pos)
-        else if (text.charCodeAt(stop) == 41 /* ')' */) pos = stop
-        else { pos = stop; unclosed = true; break }
-      } else if (ch == 41 /* ')' */) {
-        if (!open.length) break
-        stops.set(open.pop()!, pos)
-      } else if (ch == 92 /* '\\' */) {
-        escaped = true
-      }
-    }
-    for (let o of open) stops.set(o, pos)
-    this.markRead(start + this.rawOffset, pos + this.rawOffset + 1)
-    return unclosed || open.length ? -1 : pos
+    let {searches} = this, end = searches.urlEnd(start)
+    this.markRead(start + this.rawOffset, searches.urlScanEnd + this.rawOffset + 1)
+    return end
   }
-
-  // The last search per character for `unescapedAfter`.
-  private unescapedSearches: {[ch: number]: {from: number, found: number}} = Object.create(null)
 
   /// @internal
   /// The text-relative position of the first `ch` at or after `from`
   /// that no backslash escapes, or -1. `from` must not follow a
-  /// backslash, so every search agrees on which characters are escaped.
+  /// backslash.
   unescapedAfter(ch: number, from: number) {
-    let last = this.unescapedSearches[ch], found
-    if (last && last.from <= from && (last.found < 0 || last.found >= from)) {
-      found = last.found
-    } else {
-      found = unescapedAfter(this.src, ch, from)
-      this.unescapedSearches[ch] = {from, found}
-    }
+    let found = this.searches.unescapedAfter(ch, from)
     this.markRead(from + this.rawOffset, found < 0 ? this.textEnd + 1 : found + this.rawOffset + 1)
     return found
   }
-
-  // Backtick runs indexed so far. The index grows from the first run
-  // asked about, only as far as a search needs.
-  private backtickRuns: BacktickRuns | null = null
 
   /// @internal
   /// The text-relative start of the next run of as many backticks as
   /// the run starting at the text-relative position `start`, or -1.
   /// `size` backticks must follow `start`, ending a run.
   closingBacktickRun(start: number, size: number) {
-    let runs = this.backtickRuns || (this.backtickRuns = new BacktickRuns(this.src, start))
-    let close = runs.closeOf(start, size)
+    let close = this.searches.closingBacktickRun(start, size)
     this.markRead(start + this.rawOffset, close < 0 ? this.textEnd + 1 : close + size + this.rawOffset + 1)
     return close
   }
