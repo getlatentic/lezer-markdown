@@ -568,6 +568,24 @@ foo}
 
   test("Autolink (bare path slash)", `
 {P:{URL:www.a.co/}}`)
+
+  // A backslash escapes no space, so a cell's trailing space after one
+  // isn't cell text.
+  it("Tables (space after a backslash ending a cell)", () => {
+    let doc = "a|b\n-|-\nc\\ |d \\\t", tree = parser.parse(doc), cells: string[] = []
+    tree.iterate({enter: node => { if (node.name == "TableCell") cells.push(doc.slice(node.from, node.to)) }})
+    ist(cells.join(","), "a,b,c\\,d \\")
+  })
+
+  // A carriage return before a line break is space, so a lone pipe has
+  // no cells and ends the table, as on a line without one.
+  it("Tables (lone pipe after a carriage return)", () => {
+    let doc = "|a\r\n|-\r\n|\r\n  *", tree = parser.parse(doc), names: string[] = []
+    for (let node = tree.topNode.firstChild; node; node = node.nextSibling) names.push(node.name)
+    ist(names.join(), "Table,Paragraph")
+    let cell = tree.topNode.firstChild!.getChild("TableHeader")!.getChild("TableCell")!
+    ist(doc.slice(cell.from, cell.to), "a")
+  })
 })
 
 // An inline parser may add a tree built beforehand, as `cx.elt(tree, at)`

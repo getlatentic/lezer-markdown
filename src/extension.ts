@@ -34,7 +34,7 @@ export const Strikethrough: MarkdownConfig = {
 // Parse a line as a table row and return the row count. When `elts`
 // is given, push syntax elements for the content onto it.
 function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], offset = 0) {
-  let count = 0, first = true, cellStart = -1, cellEnd = -1, esc = false
+  let count = 0, first = true, cellStart = -1, cellEnd = -1
   let parseCell = () => {
     elts!.push(cx.elt("TableCell", offset + cellStart, offset + cellEnd,
                      cx.parser.parseInline(line.slice(cellStart, cellEnd), offset + cellStart)))
@@ -52,11 +52,10 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
         elts.push(cx.elt("TableDelimiter", i + offset, i + offset + 1))
       }
       cellStart = cellEnd = -1
-    } else if (esc || next != 32 && next != 9) {
+    } else if (!space(next)) {
       if (cellStart < 0) cellStart = i
       cellEnd = i + 1
     }
-    esc = !esc && next == 92
   }
   if (cellStart > -1) {
     count++
