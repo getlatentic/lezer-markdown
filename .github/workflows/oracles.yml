@@ -1,0 +1,35 @@
+name: Oracles
+
+# The oracle suites check fixed seeds on every push. This run checks ten
+# times as many cases from another seed each week. A failure names the
+# case's seed; `ORACLE_CASE=<seed> pnpm test:oracles` checks it again.
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: The seed to start from (default 1000 past the run number)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  oracles:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # The pushes check seed 1, so the weekly seeds start past it.
+      - run: ORACLE_SEED="${SEED:-$((RUN + 1000))}" pnpm test:oracles
+        env:
+          SEED: ${{ inputs.seed }}
+          RUN: ${{ github.run_number }}
+          ORACLE_SCALE: 10
