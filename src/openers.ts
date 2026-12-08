@@ -1,4 +1,4 @@
-import {InlineDelimiter, DelimiterType, Mark, isEmphasisType} from "./elements"
+import {type InlineDelimiter, type DelimiterType, Mark, isEmphasisType} from "./elements"
 
 // The openers of a stack of frames (see `emphasis.ts`), grouped so
 // that a closer finds the innermost opener it may take without looking

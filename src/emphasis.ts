@@ -1,7 +1,7 @@
 import {NodeSet} from "@lezer/common"
-import {Element, InlineDelimiter, DelimiterType, Mark, Part, elt, isEmphasis, pack} from "./elements"
-import {OpenerIndex, Opened, mayTake} from "./openers"
-import {Segment} from "./segment"
+import {type Element, InlineDelimiter, type DelimiterType, Mark, type Part, elt, isEmphasis, pack} from "./elements"
+import {OpenerIndex, type Opened, mayTake} from "./openers"
+import type {Segment} from "./segment"
 
 // Matching delimiters that have a `resolve` type, as CommonMark's
 // "process emphasis" procedure does, over the parts of an inline

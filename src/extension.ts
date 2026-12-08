@@ -1,6 +1,12 @@
-import {InlineContext, BlockContext, MarkdownConfig,
-        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd, restartsLeaf, startsBlock,
-        underlinesLeaf} from "./markdown"
+import {lineLocalEnd, restartsLeaf} from "./blocks"
+import {startsBlock} from "./blockstarts"
+import type {BlockContext} from "./blockcontext"
+import type {LeafBlockParser, MarkdownConfig} from "./config"
+import type {Element} from "./elements"
+import {Punctuation} from "./inline"
+import type {InlineContext} from "./inlinecontext"
+import {type LeafBlock, underlinesLeaf} from "./leafblocks"
+import {type Line, space} from "./line"
 import {tags as t} from "@lezer/highlight"
 
 const StrikethroughDelim = {resolve: "Strikethrough", mark: "StrikethroughMark"}
