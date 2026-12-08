@@ -1,8 +1,20 @@
 import type {BlockContext} from "./blockcontext"
 import {type Line, space} from "./line"
 
-// Recognizers for the markup that starts a block on a line, and the
-// helpers that move a line past that markup.
+// Recognizers for the markup that starts a block on a line, the
+// helpers that move a line past that markup, and the one rule for
+// whether a line starts a block, in place of an open paragraph or not.
+
+/// @internal
+/// Whether a line after the first line of a leaf block continues every
+/// block open around it. A line that doesn't ends a code or HTML
+/// block. One that goes on with a paragraph anyway is a lazy
+/// continuation line: it is outside the paragraph's block, so blocks
+/// that can't interrupt a paragraph can still start on it, and no
+/// heading underline or table row is read from it.
+export function continuesAllBlocks(cx: BlockContext, line: Line) {
+  return line.depth == cx.stack.length
+}
 
 export function isFencedCode(line: Line) {
   if (line.next != 96 && line.next != 126 /* '`~' */) return -1
@@ -37,7 +49,7 @@ export function isHorizontalRule(line: Line, cx: BlockContext, breaking: boolean
     else if (!space(ch)) { line.ruleOut(pos); return -1 }
   }
   // Setext headers take precedence
-  if (breaking && line.next == 45 && isSetextUnderline(line) > -1 && line.depth == cx.stack.length &&
+  if (breaking && line.next == 45 && isSetextUnderline(line) > -1 && continuesAllBlocks(cx, line) &&
       cx.parser.setextHeadings) return -1
   return count < 3 ? -1 : 1
 }
@@ -101,17 +113,39 @@ export function isHTMLBlock(line: Line, _cx: BlockContext, breaking: boolean) {
   return -1
 }
 
+// For each built-in block that starts on a line not indented as code,
+// whether it starts on `line`. With `interrupting` set, it must also be
+// able to take the place of the line's text in an open paragraph. An
+// empty list item and a list starting past 1 can't, unless the line is
+// lazy. A custom HTML tag can't even then: a lazy line holding one is
+// text that continues the paragraph.
+const builtinStarts: readonly ((cx: BlockContext, line: Line, interrupting: boolean) => boolean)[] = [
+  (_, line) => isAtxHeading(line) >= 0,
+  (_, line) => isFencedCode(line) >= 0,
+  (_, line) => isBlockquote(line),
+  (cx, line, interrupting) => isBulletList(line, cx, interrupting && continuesAllBlocks(cx, line)) >= 0,
+  (cx, line, interrupting) => isOrderedList(line, cx, interrupting && continuesAllBlocks(cx, line)) >= 0,
+  (cx, line, interrupting) => isHorizontalRule(line, cx, interrupting) >= 0,
+  (cx, line, interrupting) => isHTMLBlock(line, cx, interrupting) >= 0
+]
+
 /// @internal
 /// Whether a line starts a built-in block, either where no paragraph
 /// is open to continue it or, when `interrupting` is true, in place of
-/// the next line of an open paragraph. Link reference definitions
-/// don't count, since only a paragraph holds those.
+/// the next line of an open paragraph. A line indented as code starts
+/// a code block only where no paragraph is open. Link reference
+/// definitions don't count, since only a paragraph holds those.
 export function startsBlock(cx: BlockContext, line: Line, interrupting = false) {
-  return !interrupting && line.codeIndented || isFencedCode(line) >= 0 || isBlockquote(line) ||
-    isAtxHeading(line) >= 0 || isHorizontalRule(line, cx, interrupting) >= 0 ||
-    isBulletList(line, cx, interrupting) >= 0 || isOrderedList(line, cx, interrupting) >= 0 ||
-    isHTMLBlock(line, cx, interrupting) >= 0
+  if (line.codeIndented) return !interrupting
+  for (let starts of builtinStarts) if (starts(cx, line, interrupting)) return true
+  return false
 }
+
+// The check that ends a paragraph at a line where a built-in block
+// interrupts it, ahead of the ones extensions add.
+export const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
+  (cx, line) => startsBlock(cx, line, true)
+]
 
 export function getListIndent(line: Line, pos: number) {
   let indentAfter = line.countIndent(pos, line.pos, line.indent)
@@ -123,5 +157,5 @@ export function getListIndent(line: Line, pos: number) {
 // The end of the setext heading underline on `line` that a paragraph
 // in the innermost open block can take, or -1.
 export function setextUnderline(cx: BlockContext, line: Line) {
-  return line.depth < cx.stack.length ? -1 : isSetextUnderline(line)
+  return continuesAllBlocks(cx, line) ? isSetextUnderline(line) : -1
 }

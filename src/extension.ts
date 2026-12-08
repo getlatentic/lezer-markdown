@@ -1,5 +1,5 @@
 import {lineLocalEnd, restartsLeaf} from "./blocks"
-import {startsBlock} from "./blockstarts"
+import {continuesAllBlocks, startsBlock} from "./blockstarts"
 import type {BlockContext} from "./blockcontext"
 import type {LeafBlockParser, MarkdownConfig} from "./config"
 import type {Element} from "./elements"
@@ -123,7 +123,7 @@ class TableParser implements LeafBlockParser {
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
     // A lazy continuation line is paragraph text, which can't be part
     // of a table.
-    let lazy = line.depth < cx.depth
+    let lazy = !continuesAllBlocks(cx, line)
     if (this.rows == null) { // Second line
       this.rows = false
       if (!lazy && !this.blocked && isDelimiterLine(line)) {
@@ -160,7 +160,7 @@ class TableParser implements LeafBlockParser {
   // the current line: one before blocked it, or the current line is a
   // delimiter row that makes the leaf a table or blocks it.
   holds(cx: BlockContext, line: Line) {
-    return this.rows ? true : this.blocked || line.depth >= cx.depth && isDelimiterLine(line)
+    return this.rows ? true : this.blocked || continuesAllBlocks(cx, line) && isDelimiterLine(line)
   }
 
   finish(cx: BlockContext, leaf: LeafBlock) {

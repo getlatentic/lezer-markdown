@@ -1,6 +1,7 @@
 import {NodeProp, NodeSet, NodeType} from "@lezer/common"
 import {styleTags, tags as t} from "@lezer/highlight"
-import {DefaultBlockParsers, DefaultEndLeaf, DefaultSkipMarkup} from "./blocks"
+import {DefaultBlockParsers, DefaultSkipMarkup} from "./blocks"
+import {DefaultEndLeaf} from "./blockstarts"
 import {DefaultInline} from "./inline"
 import {DefaultLeafBlocks} from "./leafblocks"
 import {Type} from "./nodetypes"

@@ -1,6 +1,6 @@
 import {Input, NodeProp, NodeType, PartialParse, Tree, TreeFragment} from "@lezer/common"
 import {leafRestarts} from "./blocks"
-import {isHorizontalRule, setextUnderline} from "./blockstarts"
+import {continuesAllBlocks, isHorizontalRule, setextUnderline} from "./blockstarts"
 import {CompositeBlock, injectGaps, restOfParagraph} from "./blocktree"
 import {ChunkedFrom} from "./chunks"
 import {Buffer, type Element, TreeElement, elt, injectMarks, none} from "./elements"
@@ -81,7 +81,7 @@ export class BlockContext implements PartialParse {
     let {line} = this
     for (;;) {
       for (let markI = 0;;) {
-        let next = line.depth < this.stack.length ? this.stack[this.stack.length - 1] : null
+        let next = continuesAllBlocks(this, line) ? null : this.stack[this.stack.length - 1]
         while (markI < line.markers.length && (!next || line.markers[markI].from < next.end)) {
           let mark = line.markers[markI++]
           this.addNode(mark.type, mark.from, mark.to)
@@ -173,7 +173,7 @@ export class BlockContext implements PartialParse {
         // A line shaped like a heading underline fixes the definitions
         // before it, as GitHub's parser does: no table header turns them
         // into text after that.
-        if (!line.codeIndented && setextUnderline(this, line) > -1) {
+        if (setextUnderline(this, line) > -1) {
           this.addDefinitions(held)
           for (let m of line.markers) this.addNode(m.type, m.from, m.to)
           leaf = this.startLeaf(true, previous)
