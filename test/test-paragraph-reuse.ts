@@ -1,8 +1,8 @@
 import ist from "ist"
 import {Tree, TreeFragment, Input, NodeType, NodeProp} from "@lezer/common"
-import {parser as forkParser, GFM, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
+import {parser as forkParser, GFM, ItemsInLists, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
-import {difference, chunksOf, reparse} from "./trees.js"
+import {difference, chunksOf, reparse, unchunkedDifference} from "./trees.js"
 
 // Long paragraphs are parsed in chunks, and an edit reparses only the
 // chunks and lines around it. These tests compare what that builds with
@@ -43,18 +43,17 @@ function paragraph(minLength: number, from = pieces) {
   return text.replace(/\n(?=\s*(\n|$|[#>\-*+=|`~]|\d+[.)]|<))/g, "\nx ").replace(/^\s+|\s+$/g, "") + "\n"
 }
 
-const configs: [string, MarkdownParser, any][] = [
-  ["base", forkParser, upstream.parser],
-  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji]),
-   upstream.parser.configure([upstream.GFM, upstream.Subscript, upstream.Superscript, upstream.Emoji])]
+const configs: [string, MarkdownParser][] = [
+  ["base", forkParser],
+  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji])],
+  ["GFM and ItemsInLists", forkParser.configure([GFM, ItemsInLists])]
 ]
 
 describe("Long paragraphs", () => {
-  for (let [name, fork, up] of configs) it(`parse as 1.8.3 does (${name})`, () => {
+  for (let [name, fork] of configs) it(`parse in chunks as in one piece (${name})`, () => {
     for (let run = 1; run <= 40; run++) {
       seed = run
-      let doc = paragraph(9000 + random(30000))
-      let diff = difference(fork.parse(doc), up.parse(doc))
+      let diff = unchunkedDifference(fork, paragraph(9000 + random(30000)))
       if (diff) throw new Error(`run ${run}: ${diff}`)
     }
   })
@@ -106,7 +105,7 @@ function editAndCompare(parser: MarkdownParser, doc: string, inserts: readonly s
 const blockPieces = [
   "\n\n", "\n# h\n", "\n- i\n", "\n1. x\n", "\n2. y\n", "\n> q\n", "\n```\n", "\n===\n", "\n---\n",
   "\nx | y\n--- | ---\n", "\n--- | ---\n", "\n| - |\n", " | ", "|", "\n<div>\n", "\n    indented\n",
-  "[r]: /u\n", "\n[r]: /u\n"
+  "[r]: /u\n", "\n[r]: /u\n", "\n  - \n", "\n   5. x\n"
 ]
 
 // Starts for a long paragraph: a pipe in the first line makes it a
@@ -136,6 +135,28 @@ describe("Lines of a long paragraph", () => {
     let diff = difference(reparse(parser, parser.parse(doc), doc, next, from, to, insert), parser.parse(next))
     if (diff) throw new Error(diff)
   }
+
+  // An edit that moves a long paragraph into a list makes ItemsInLists
+  // start items in lines the old tree read as paragraph text.
+  it("start items in a long paragraph that an edit moves into a list", () => {
+    let noSetext = {remove: ["SetextHeading"]}
+    let items = forkParser.configure([GFM, noSetext, ItemsInLists]), plain = forkParser.configure([GFM, noSetext])
+    let lists = (p: MarkdownParser, d: string) => {
+      let n = 0
+      p.parse(d).iterate({enter: node => { if (/List$/.test(node.name)) n++ }})
+      return n
+    }
+    let bullet = body.slice(0, middle) + "\n  - " + body.slice(middle) + "\n"
+    let ordered = body.slice(0, middle) + "\n   5. x" + body.slice(middle) + "\n"
+    ist(lists(items, "- " + bullet), 2)
+    ist(lists(plain, "- " + bullet), 1)
+    ist(lists(items, "1. " + ordered), 2)
+    ist(lists(plain, "1. " + ordered), 1)
+    check(items, bullet, 0, 0, "- ")
+    check(items, "- " + bullet, 0, 2, "")
+    check(items, ordered, 0, 0, "1. ")
+    check(items, "1. " + ordered, 0, 3, "")
+  })
 
   it("end where the line after a table-shaped line becomes a delimiter row", () => {
     let doc = body.slice(0, middle) + "\nx | y\nz w" + body.slice(middle) + "\n"
@@ -758,9 +779,10 @@ describe("Chunks of a long paragraph", () => {
 
   // Links invalidate the link starts before them but not image starts,
   // so the 21st closing bracket here reaches the image start below 20
-  // invalid link starts.
+  // invalid link starts. Its destination makes the image, whose text
+  // is too long and bracketed to be a label.
   it("match 1.8.3 when closing brackets reach past 20 open link starts", () => {
-    let doc = "![a\n" + "[x [y](z) w\n".repeat(20) + lines(500) + "see " + "] ".repeat(21) + "end\n" + lines(300)
+    let doc = "![a\n" + "[x [y](z) w\n".repeat(20) + lines(500) + "see " + "] ".repeat(20) + "](u) end\n" + lines(300)
     ist(difference(forkParser.parse(doc), upstream.parser.parse(doc) as any), null)
     ist(forkParser.parse(doc).resolveInner(1, 1).parent!.name, "Image")
     insertAndCompare(forkParser, doc, doc.length - 2000, "]")
@@ -774,7 +796,7 @@ describe("Chunks of a long paragraph", () => {
       fill.repeat(84) + "end\n" + fill.repeat(2800)
     let at = doc.indexOf("plain") + 5, moved = doc.slice(0, at) + "x" + doc.slice(at)
     let tree = reparse(forkParser, forkParser.parse(doc), doc, moved, at, at, "x")
-    let end = moved.indexOf("end\n"), closes = "] ".repeat(18)
+    let end = moved.indexOf("end\n"), closes = "] ".repeat(17) + "](u) "
     let closed = moved.slice(0, end) + closes + moved.slice(end)
     ist(difference(reparse(forkParser, tree, moved, closed, end, end, closes), forkParser.parse(closed)), null)
     ist(forkParser.parse(closed).resolveInner(7, 1).parent!.name, "Image")
@@ -807,11 +829,25 @@ describe("Chunks of a long paragraph", () => {
     let doc = lines(250) + "end :smile\n"
     insertAndCompare(forkParser.configure([emoji]), doc, doc.length - 1, ":")
   })
+
+  it("depend on all the text after them when an inline parser reads cx.text", () => {
+    // `$` pairs with the next `$` anywhere in the paragraph.
+    let math: MarkdownConfig = {
+      defineNodes: ["Math"],
+      parseInline: [{name: "Math", parse(cx, next, pos) {
+        let close = next == 36 ? cx.text.indexOf("$", pos + 1 - cx.offset) : -1
+        return close < 0 ? -1 : cx.addElement(cx.elt("Math", pos, close + cx.offset + 1))
+      }}]
+    }
+    let doc = "start $ " + lines(250) + "end\n"
+    insertAndCompare(forkParser.configure([math]), doc, doc.length - 4, "$")
+  })
 })
 
 // Positions the inline parsers are run at.
 let inlineSteps = 0
 const counting = forkParser.configure({parseInline: [{name: "Count", parse() { inlineSteps++; return -1 }}]})
+const countingGFM = counting.configure(GFM)
 
 // A document that counts the lines the block parser reads from it.
 class LineCountingInput implements Input {
@@ -830,14 +866,14 @@ class LineCountingInput implements Input {
 // The inline steps and line reads inserting `insert` at `at` (a
 // fraction of the document) costs in a paragraph of `size` characters.
 function workForEdit(size: number, at: number, insert = "x", prefix = "",
-                     body = (size: number) => paragraph(size, closedPieces)) {
+                     body = (size: number) => paragraph(size, closedPieces), parser = counting) {
   seed = 7
-  let doc = prefix + body(size), tree = counting.parse(doc)
+  let doc = prefix + body(size), tree = parser.parse(doc)
   let pos = at ? doc.indexOf(" ", Math.floor(doc.length * at)) : 0
   let input = new LineCountingInput(doc.slice(0, pos) + insert + doc.slice(pos))
   inlineSteps = 0
-  let result = reparse(counting, tree, doc, input, pos, pos, insert), work = {steps: inlineSteps, lines: input.lines}
-  ist(difference(result, counting.parse(input.text)), null)
+  let result = reparse(parser, tree, doc, input, pos, pos, insert), work = {steps: inlineSteps, lines: input.lines}
+  ist(difference(result, parser.parse(input.text)), null)
   return work
 }
 
@@ -873,6 +909,16 @@ describe("A key in a long paragraph", () => {
       ist(small.steps, oneChunk, "<")
       ist(large.steps, small.steps * 2, "<")
     })
+
+  // The third line is a delimiter row that makes no table, so no table
+  // starts in the paragraph after it. The table parser's state changes
+  // there, after the second line settled it once.
+  it("reads about the same lines in 100 KB and 1 MB after a delimiter row that blocks tables", () => {
+    let small = workForEdit(100_000, 0.5, "x", "x\nw\n-|-\n", undefined, countingGFM)
+    let large = workForEdit(1_000_000, 0.5, "x", "x\nw\n-|-\n", undefined, countingGFM)
+    ist(small.lines, 100, "<")
+    ist(large.lines, small.lines * 2, "<")
+  }).timeout(20_000)
 
   for (let [name, unit, prefix] of [
     ["more than 16 open link starts", "plain words that close nothing here\n", "a [b c\n".repeat(17)],

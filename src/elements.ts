@@ -3,7 +3,7 @@ import {Tree, TreeBuffer, NodeSet} from "@lezer/common"
 // The pieces inline parsing builds: elements, which become syntax
 // nodes, and delimiters, which may become nodes once matched.
 
-const none: readonly any[] = []
+export const none: readonly any[] = []
 
 export class Buffer {
   content: number[] = []
@@ -316,3 +316,29 @@ export function isEmphasisType(type: DelimiterType) {
 }
 
 export function isEmphasis(delim: InlineDelimiter) { return isEmphasisType(delim.type) }
+
+export function injectMarks(elements: readonly Element[], marks: readonly Element[]): readonly Element[] {
+  if (!marks.length) return elements
+  if (!elements.length) return marks
+  // One pass over both sorted lists. The marks inside an element go
+  // into its children together, so each element is rebuilt once.
+  let out: Element[] = [], eI = 0, mI = 0
+  while (mI < marks.length) {
+    let mark = marks[mI]
+    while (eI < elements.length && elements[eI].to < mark.to) out.push(elements[eI++])
+    let e = eI < elements.length ? elements[eI] : null
+    if (e && e.from < mark.from) {
+      let end = mI + 1
+      while (end < marks.length && marks[end].to <= e.to) end++
+      // A prebuilt tree can't take marks; they are dropped.
+      out.push(e instanceof TreeElement ? e : new Element(e.type, e.from, e.to, injectMarks(e.children, marks.slice(mI, end))))
+      eI++
+      mI = end
+    } else {
+      out.push(mark)
+      mI++
+    }
+  }
+  while (eI < elements.length) out.push(elements[eI++])
+  return out
+}

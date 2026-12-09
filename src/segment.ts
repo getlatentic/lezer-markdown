@@ -1,6 +1,6 @@
 import {NodeSet} from "@lezer/common"
-import {Element, InlineDelimiter, DelimiterType, PackedElements, pack} from "./elements"
-import {IndexedFrames, groupFrames} from "./openers"
+import {type Element, InlineDelimiter, type DelimiterType, PackedElements, pack} from "./elements"
+import {type IndexedFrames, groupFrames} from "./openers"
 
 // The fields of an opener kept in `Segment.data`, per frame.
 const enum Field { From, To, Side, Size, Created, Count }

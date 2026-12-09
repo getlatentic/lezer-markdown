@@ -1,5 +1,5 @@
 import {NodeSet} from "@lezer/common"
-import {Element, InlineDelimiter, DelimiterType, Mark, Part, PackedElements} from "./elements"
+import {type Element, InlineDelimiter, type DelimiterType, Mark, type Part, PackedElements} from "./elements"
 
 // The fields of a delimiter kept in `PackedParts.delimiters`.
 const enum Field { From, To, Side, Size, Count }
