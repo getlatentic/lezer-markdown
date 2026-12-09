@@ -1,6 +1,6 @@
 import ist from "ist"
 import {Tree, TreeFragment, Input, NodeType, NodeProp} from "@lezer/common"
-import {parser as forkParser, GFM, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
+import {parser as forkParser, GFM, ItemsInLists, Subscript, Superscript, Emoji, MarkdownParser, MarkdownConfig, InlineContext} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
 import {difference, chunksOf, reparse, unchunkedDifference} from "./trees.js"
 
@@ -45,7 +45,8 @@ function paragraph(minLength: number, from = pieces) {
 
 const configs: [string, MarkdownParser][] = [
   ["base", forkParser],
-  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji])]
+  ["GFM and the rest", forkParser.configure([GFM, Subscript, Superscript, Emoji])],
+  ["GFM and ItemsInLists", forkParser.configure([GFM, ItemsInLists])]
 ]
 
 describe("Long paragraphs", () => {
@@ -104,7 +105,7 @@ function editAndCompare(parser: MarkdownParser, doc: string, inserts: readonly s
 const blockPieces = [
   "\n\n", "\n# h\n", "\n- i\n", "\n1. x\n", "\n2. y\n", "\n> q\n", "\n```\n", "\n===\n", "\n---\n",
   "\nx | y\n--- | ---\n", "\n--- | ---\n", "\n| - |\n", " | ", "|", "\n<div>\n", "\n    indented\n",
-  "[r]: /u\n", "\n[r]: /u\n"
+  "[r]: /u\n", "\n[r]: /u\n", "\n  - \n", "\n   5. x\n"
 ]
 
 // Starts for a long paragraph: a pipe in the first line makes it a
@@ -134,6 +135,28 @@ describe("Lines of a long paragraph", () => {
     let diff = difference(reparse(parser, parser.parse(doc), doc, next, from, to, insert), parser.parse(next))
     if (diff) throw new Error(diff)
   }
+
+  // An edit that moves a long paragraph into a list makes ItemsInLists
+  // start items in lines the old tree read as paragraph text.
+  it("start items in a long paragraph that an edit moves into a list", () => {
+    let noSetext = {remove: ["SetextHeading"]}
+    let items = forkParser.configure([GFM, noSetext, ItemsInLists]), plain = forkParser.configure([GFM, noSetext])
+    let lists = (p: MarkdownParser, d: string) => {
+      let n = 0
+      p.parse(d).iterate({enter: node => { if (/List$/.test(node.name)) n++ }})
+      return n
+    }
+    let bullet = body.slice(0, middle) + "\n  - " + body.slice(middle) + "\n"
+    let ordered = body.slice(0, middle) + "\n   5. x" + body.slice(middle) + "\n"
+    ist(lists(items, "- " + bullet), 2)
+    ist(lists(plain, "- " + bullet), 1)
+    ist(lists(items, "1. " + ordered), 2)
+    ist(lists(plain, "1. " + ordered), 1)
+    check(items, bullet, 0, 0, "- ")
+    check(items, "- " + bullet, 0, 2, "")
+    check(items, ordered, 0, 0, "1. ")
+    check(items, "1. " + ordered, 0, 3, "")
+  })
 
   it("end where the line after a table-shaped line becomes a delimiter row", () => {
     let doc = body.slice(0, middle) + "\nx | y\nz w" + body.slice(middle) + "\n"

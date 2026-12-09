@@ -1,6 +1,6 @@
 import {Tree, TreeFragment, IterMode, NodeProp} from "@lezer/common"
 import ist from "ist"
-import {parser, GFM, parseCode} from "../dist/index.js"
+import {parser, GFM, ItemsInLists, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -428,7 +428,7 @@ function foo() {
   })
 
   it("parses random ranges as their joined text", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b", "p|q"]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -436,7 +436,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
@@ -463,8 +463,8 @@ function foo() {
   }).timeout(30000)
 
   it("matches a fresh parse after random edits in random ranges", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
-    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b"]
+    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- ", "  1. "]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -472,7 +472,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
