@@ -1,5 +1,6 @@
 import {type Element, EmphasisAsterisk, EmphasisUnderscore, ImageStart, InlineDelimiter, LinkStart, Mark, elt} from "./elements"
 import type {InlineContext} from "./inlinecontext"
+import {triggeredBy} from "./inlinedispatch"
 import {parseLinkLabel, parseLinkTitle, parseURL} from "./links"
 import {Type} from "./nodetypes"
 
@@ -175,6 +176,12 @@ export const DefaultInline: {[name: string]: (cx: InlineContext, next: number, p
     return link.to
   }
 }
+
+const defaultTriggers: {[name: string]: string} = {
+  Escape: "\\", Entity: "&", InlineCode: "`", HTMLTag: "<", Emphasis: "_*",
+  HardBreak: "\\ ", Link: "[", Image: "!", LinkEnd: "]"
+}
+for (let name in defaultTriggers) triggeredBy(defaultTriggers[name], DefaultInline[name])
 
 // What follows the text of a link or image, from `textFrom` to the
 // `]` at `close`: the end and the nodes of its destination or label,

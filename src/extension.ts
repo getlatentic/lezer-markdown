@@ -5,6 +5,7 @@ import type {LeafBlockParser, MarkdownConfig} from "./config"
 import type {Element} from "./elements"
 import {Punctuation} from "./inline"
 import type {InlineContext} from "./inlinecontext"
+import {triggeredBy} from "./inlinedispatch"
 import {type LeafBlock, underlinesLeaf} from "./leafblocks"
 import {type Line, space} from "./line"
 import {tags as t} from "@lezer/highlight"
@@ -24,7 +25,7 @@ export const Strikethrough: MarkdownConfig = {
   }],
   parseInline: [{
     name: "Strikethrough",
-    parse(cx, next, pos) {
+    parse: triggeredBy("~", (cx, next, pos) => {
       if (next != 126 /* '~' */ || cx.char(pos + 1) != 126 || cx.char(pos + 2) == 126) return -1
       let before = cx.slice(pos - 1, pos), after = cx.slice(pos + 2, pos + 3)
       let sBefore = /\s|^$/.test(before), sAfter = /\s|^$/.test(after)
@@ -32,7 +33,7 @@ export const Strikethrough: MarkdownConfig = {
       return cx.addDelimiter(StrikethroughDelim, pos, pos + 2,
                              !sAfter && (!pAfter || sBefore || pBefore),
                              !sBefore && (!pBefore || sAfter || pAfter))
-    },
+    }),
     after: "Emphasis"
   }]
 }
@@ -370,6 +371,9 @@ function isWordChar(ch: number) {
   return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 || ch == 95
 }
 
+// The characters `[\w.+-]` matches.
+const addressChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-"
+
 // Whether `ch` matches `[\w.+-]`.
 function isAddressChar(ch: number) {
   return isWordChar(ch) || ch == 46 || ch == 43 || ch == 45
@@ -381,7 +385,7 @@ function isAddressChar(ch: number) {
 export const Autolink: MarkdownConfig = {
   parseInline: [{
     name: "Autolink",
-    parse(cx, next, absPos) {
+    parse: triggeredBy(addressChars, (cx, next, absPos) => {
       // Every link starts with an address character after a character
       // that is not a word character.
       let pos = absPos - cx.rawOffset, text = cx.rawText
@@ -417,7 +421,7 @@ export const Autolink: MarkdownConfig = {
       if (end < 0) return -1
       cx.addElement(cx.elt("URL", absPos, end + cx.rawOffset))
       return end + cx.rawOffset
-    }
+    })
   }]
 }
 
@@ -453,7 +457,7 @@ export const Superscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Superscript",
-    parse: parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark")
+    parse: triggeredBy("^", parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark"))
   }]
 }
 
@@ -467,7 +471,7 @@ export const Subscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Subscript",
-    parse: parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark")
+    parse: triggeredBy("~", parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark"))
   }]
 }
 
@@ -477,7 +481,7 @@ export const Emoji: MarkdownConfig = {
   defineNodes: [{name: "Emoji", style: t.character}],
   parseInline: [{
     name: "Emoji",
-    parse(cx, next, pos) {
+    parse: triggeredBy(":", (cx, next, pos) => {
       if (next != 58 /* ':' */) return -1
       // The name runs over word characters, and the character after
       // them decides whether it is closed.
@@ -486,6 +490,6 @@ export const Emoji: MarkdownConfig = {
       cx.markRead(pos, end + cx.rawOffset + 1)
       if (end == from || text.charCodeAt(end) != 58 /* ':' */) return -1
       return cx.addElement(cx.elt("Emoji", pos, end + cx.rawOffset + 1))
-    }
+    })
   }]
 }

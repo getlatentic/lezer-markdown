@@ -608,6 +608,31 @@ foo}
   })
 })
 
+// The parser tries an inline parser only at the characters it can match
+// at. One an extension defines may match at any character, in its place.
+describe("Inline parser order", () => {
+  function names(p: typeof parser, doc: string) {
+    let found: string[] = []
+    p.parse(doc).iterate({enter: node => { if (node.from < node.to && node.name != "Document" && node.name != "Paragraph") found.push(node.name) }})
+    return found.join()
+  }
+
+  it("tries a parser that replaces a built-in at any character", () => {
+    let p = cmParser.configure({parseInline: [{name: "Escape", parse(cx, next, pos) {
+      return next == 63 /* '?' */ ? cx.addElement(cx.elt("Escape", pos, pos + 1)) : -1
+    }}]})
+    ist(names(p, "a?b"), "Escape")
+    ist(names(p, "a\\*b"), "")
+  })
+
+  it("tries an extension's parser before the built-ins after it", () => {
+    let p = cmParser.configure({defineNodes: ["Star"], parseInline: [{name: "Star", before: "Emphasis", parse(cx, next, pos) {
+      return next == 42 /* '*' */ ? cx.addElement(cx.elt("Star", pos, pos + 1)) : -1
+    }}]})
+    ist(names(p, "*a*"), "Star,Star")
+  })
+})
+
 // An inline parser may add a tree built beforehand, as `cx.elt(tree, at)`
 // makes one.
 describe("Inline tree elements", () => {
