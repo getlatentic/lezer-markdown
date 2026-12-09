@@ -1,5 +1,5 @@
 import type {BlockContext} from "./blockcontext"
-import {CommentEnd, EmptyLine, HTMLBlockStyle, ProcessingEnd, getListIndent, isAtxHeading, isBlockquote, isBulletList, isFencedCode, isHTMLBlock, isHorizontalRule, isOrderedList, skipQuoteMark} from "./blockstarts"
+import {CommentEnd, DefaultEndLeaf, EmptyLine, HTMLBlockStyle, ProcessingEnd, continuesAllBlocks, getListIndent, isAtxHeading, isBlockquote, isBulletList, isFencedCode, isHTMLBlock, isHorizontalRule, isOrderedList, skipQuoteMark} from "./blockstarts"
 import type {CompositeBlock} from "./blocktree"
 import type {BlockResult} from "./config"
 import {type Element, elt} from "./elements"
@@ -62,7 +62,7 @@ export const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Lin
     let from = cx.lineStart + start, to = cx.lineStart + line.text.length
     let marks: Element[] = [], pendingMarks: Element[] = []
     addCodeText(marks, from, to)
-    while (cx.nextLine() && line.depth >= cx.stack.length) {
+    while (cx.nextLine() && continuesAllBlocks(cx, line)) {
       if (line.blank) {
         addCodeText(pendingMarks, cx.lineStart - 1, cx.lineStart)
         for (let m of line.markers) pendingMarks.push(m)
@@ -101,7 +101,7 @@ export const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Lin
     if (infoFrom < infoTo)
       marks.push(elt(Type.CodeInfo, cx.lineStart + infoFrom, cx.lineStart + infoTo))
 
-    for (let first = true, empty = true, hasLine = false; cx.nextLine() && line.depth >= cx.stack.length; first = false) {
+    for (let first = true, empty = true, hasLine = false; cx.nextLine() && continuesAllBlocks(cx, line); first = false) {
       let i = line.pos
       if (!line.codeIndented)
         while (i < line.text.length && line.text.charCodeAt(i) == ch) i++
@@ -192,7 +192,7 @@ export const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Lin
     // inside a quote still has.
     let ended = () => end == EmptyLine ? line.next < 0 : end.test(line.text)
     while (!ended() && cx.nextLine()) {
-      if (line.depth < cx.stack.length) { trailing = false; break }
+      if (!continuesAllBlocks(cx, line)) { trailing = false; break }
       // A blank line ending the block isn't part of it.
       if (trailing || !ended()) for (let m of line.markers) marks.push(m)
     }
@@ -205,25 +205,6 @@ export const DefaultBlockParsers: {[name: string]: ((cx: BlockContext, line: Lin
 
   SetextHeading: undefined // Specifies relative precedence for block-continue function
 }
-
-// An empty list item and a list starting past 1 can't interrupt a
-// paragraph, but a line that doesn't continue every open container is
-// outside the paragraph's block, so it can start them. A custom HTML
-// tag can't start a block on such a line: the line is then text that
-// continues the paragraph, which is what makes it lazy.
-function inParagraphBlock(cx: BlockContext, line: Line) {
-  return line.depth == cx.stack.length
-}
-
-export const DefaultEndLeaf: readonly ((cx: BlockContext, line: Line) => boolean)[] = [
-  (_, line) => isAtxHeading(line) >= 0,
-  (_, line) => isFencedCode(line) >= 0,
-  (_, line) => isBlockquote(line),
-  (p, line) => isBulletList(line, p, inParagraphBlock(p, line)) >= 0,
-  (p, line) => isOrderedList(line, p, inParagraphBlock(p, line)) >= 0,
-  (p, line) => isHorizontalRule(line, p, true) >= 0,
-  (p, line) => isHTMLBlock(line, p, true) >= 0
-]
 
 // End-of-leaf checks that read only the line, the line after it, the
 // block stack, and leaf parsers' settled state. Lines a parse kept can

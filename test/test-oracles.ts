@@ -1,7 +1,7 @@
 import {Tree, TreeFragment, ChangedRange} from "@lezer/common"
 import {parser, GFM, TaskList, Strikethrough, Autolink, BlockContext, Line, LeafBlock, LeafBlockParser} from "../dist/index.js"
 import * as upstream from "upstream-markdown"
-import {configs, OracleConfig} from "./oracle-configs.js"
+import {configs, OracleConfig, delimiterExtensions, readerExtensions} from "./oracle-configs.js"
 import {Random, seeds, timeout} from "./oracle-random.js"
 import {blockDocument, longParagraph, paragraphDocument, extensionInline, edit, applyEdit, Edit} from "./oracle-documents.js"
 import {commonmarkShape, lezerShape, shapeDifference, differenceKind} from "./oracle-commonmark.js"
@@ -288,6 +288,10 @@ describe("Upstream oracle", () => {
   let escapesSpaces: OracleConfig
   // A fork whose destination in angle brackets ends at a `(`.
   let cutsAngleDestinations: OracleConfig
+  // A fork that builds no link from a collapsed reference, `[a][]`.
+  let dropsCollapsedReferences: OracleConfig
+  // A fork that builds no inline link, `[a](b)`.
+  let dropsInlineLinks: OracleConfig
   before(async () => {
     let angles = await plantedCopy("if (ch == 62 /* '>' */ && !esc || ch == 60 && !esc", "if (ch == 62 /* '>' */ && !esc || (ch == 60 || ch == 40) && !esc")
     cutsAngleDestinations = {name: "cut angle destinations", fork: angles.parser.configure(angles.GFM), upstream: upstream.parser.configure(upstream.GFM)}
@@ -314,6 +318,12 @@ describe("Upstream oracle", () => {
     let starts = await plantedCopy("if (lazy || startsBlock(cx, line))", "if (lazy)")
     misreadsBodyStarts = {name: "misread body starts", fork: starts.parser.configure(starts.GFM),
                           upstream: upstream.parser.configure(upstream.GFM)}
+    let collapsed = await plantedCopy("return isLabel(cx, textFrom, close) ? { end: label.to, nodes: [label] } : null;", "return null;")
+    dropsCollapsedReferences = {name: "dropped collapsed references", upstream: configs[4].upstream,
+                                fork: collapsed.parser.configure([collapsed.GFM, ...delimiterExtensions(collapsed), readerExtensions])}
+    let inlineLinks = await plantedCopy("let inline = inlineLinkTail(cx, after);", "let inline = null;")
+    dropsInlineLinks = {name: "dropped inline links", upstream: configs[4].upstream,
+                        fork: inlineLinks.parser.configure([inlineLinks.GFM, ...delimiterExtensions(inlineLinks), readerExtensions])}
     let copy = await plantedCopy("isDelimiterLine(next) && !startsBlock(cx, next, true) &&", "isDelimiterLine(next) &&")
     misreadsHeaderBreak = {name: "misread header break", fork: copy.parser.configure(copy.GFM),
                            upstream: upstream.parser.configure(upstream.GFM)}
@@ -409,7 +419,11 @@ describe("Upstream oracle", () => {
       [misreadsTableRows, "a|b\n-|-\n|"], [misreadsTableRows, "x\n-|-\nd|e\n-|-"],
       // The `-` is paragraph text after the definition in the stretch before.
       [configs[0], "+ b\n0.\n[x]:\"\n-"],
-      [configs[1], "- |\n0. )\n&|)\n-|-"], [configs[1], "* [x]:u\n[x] "], [configs[1], "+ b\n0)     [l](u (())"]
+      [configs[1], "- |\n0. )\n&|)\n-|-"], [configs[1], "* [x]:u\n[x] "], [configs[1], "+ b\n0)     [l](u (())"],
+      // The lazy `0.` line starts a list, so `$` finds no closer and
+      // `%%` takes the first bracket, leaving a link only upstream
+      // builds: one with an empty label, or with an open destination.
+      [configs[4], "- $==[%%][](\n0. $"], [configs[4], "- $==[%%][](( )\n0. $"]
     ]
     let reported: [OracleConfig, string][] = [
       [misreadsTables, "a|b\n-|-\nc"], [misreadsTables, "> a|b\n> -|-\n> c"], [misreadsTables, "a|b\n:-|-"],
@@ -430,7 +444,10 @@ describe("Upstream oracle", () => {
       [misreadsStrikethrough, "> <div>\n>\na ~~b~~"], [misreadsStrikethrough, "[x]: (\na ~~b~~"],
       [misreadsHeadings, "> [a][ ]\n> # a"], [misreadsHeadings, ">\t# a"], [misreadsHeadings, ">\t- a\n>\t  # b"],
       [misreadsHeadings, "> `a`\n> # a"], [misreadsHeadings, "[x]: (\n\n# a"], [misreadsHeadings, "> <div>\n>\n# a"],
-      [misreadsHeadings, ">-  \n># a"], [misreadsHeadings, "+ b\n0)  # h"], [misreadsStrikethrough, "+ b\n0)  a ~~b~~"]
+      [misreadsHeadings, ">-  \n># a"], [misreadsHeadings, "+ b\n0)  # h"], [misreadsStrikethrough, "+ b\n0)  a ~~b~~"],
+      // Only an invalid label or a link commonmark.js doesn't build
+      // excuses upstream's link in the split-off text.
+      [dropsCollapsedReferences, "- $[a][](\n0. $"], [dropsInlineLinks, "- $[a](b)\n0. $"]
     ]
     let wrong: string[] = [], gfmFork = parser.configure(GFM)
     for (let [config, doc] of excused) {

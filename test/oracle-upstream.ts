@@ -34,18 +34,26 @@ export function invalidReferences(up: Tree, doc: string) {
   let found: SyntaxNode[] = []
   up.iterate({enter: node => {
     if (node.name != "Link" && node.name != "Image") return
-    let open = node.node.firstChild, close = null, label = null, inline = false
-    for (let child = open; child; child = child.nextSibling) {
-      if (child.name == "LinkMark" && doc[child.from] == "]" && !close) close = child
-      else if (child.name == "LinkMark" && doc[child.from] == "(") inline = true
-      else if (child.name == "LinkLabel") label = child
-    }
-    if (!open || !close || inline) return
-    let invalid = label && label.to - label.from > 2 ? !doc.slice(label.from + 1, label.to - 1).trim()
-      : !isLabel(doc.slice(open.to, close.from))
-    if (invalid) found.push(node.node)
+    let marks: SyntaxNode[] = []
+    for (let child = node.node.firstChild; child; child = child.nextSibling) marks.push(child)
+    if (refersToInvalidLabel(marks, doc)) found.push(node.node)
   }})
   return found
+}
+
+// Whether a link or image with the children `marks`, at positions
+// `offset` past the start of `doc`, refers to a blank or otherwise
+// invalid label.
+function refersToInvalidLabel(marks: readonly {name: string, from: number, to: number}[], doc: string, offset = 0) {
+  let open = marks[0], close = null, label = null, inline = false
+  for (let mark of marks) {
+    if (mark.name == "LinkMark" && doc[mark.from - offset] == "]" && !close) close = mark
+    else if (mark.name == "LinkMark" && doc[mark.from - offset] == "(") inline = true
+    else if (mark.name == "LinkLabel") label = mark
+  }
+  if (!open || !close || inline) return false
+  return label && label.to - label.from > 2 ? !doc.slice(label.from + 1 - offset, label.to - 1 - offset).trim()
+    : !isLabel(doc.slice(open.to - offset, close.from - offset))
 }
 
 /// Not blank, at most 999 characters, and without unescaped brackets.
@@ -698,20 +706,28 @@ function lineEnd(doc: string, pos: number) {
 /// reads as the fork does and not as upstream does.
 export function fixedLinks(fork: Tree, up: Tree, doc: string) {
   let links = (tree: Tree) => {
-    let out: {from: number, to: number}[] = []
+    let out: Span[] = []
     tree.iterate({enter: node => { if (node.name == "Link" || node.name == "Image") out.push({from: node.from, to: node.to}) }})
     return out
   }
-  let f = links(fork), u = links(up), key = (l: {from: number, to: number}) => `${l.from}-${l.to}`
-  let fKeys = new Set(f.map(key)), uKeys = new Set(u.map(key))
-  let differing = [...f.filter(l => !uKeys.has(key(l))), ...u.filter(l => !fKeys.has(key(l)))].sort((a, b) => a.from - b.from)
-  let joined: {from: number, to: number}[] = []
+  return fixedLinkSpans(links(fork), links(up), doc)
+}
+
+interface Span { from: number, to: number }
+
+// `fixedLinks` for the ranges of the links in two parses of `doc`, at
+// positions `offset` past its start.
+function fixedLinkSpans(fork: readonly Span[], up: readonly Span[], doc: string, offset = 0) {
+  let key = (l: Span) => `${l.from}-${l.to}`
+  let fKeys = new Set(fork.map(key)), uKeys = new Set(up.map(key))
+  let differing = [...fork.filter(l => !uKeys.has(key(l))), ...up.filter(l => !fKeys.has(key(l)))].sort((a, b) => a.from - b.from)
+  let joined: Span[] = []
   for (let link of differing) {
     let last = joined[joined.length - 1]
     if (last && link.from < last.to) last.to = Math.max(last.to, link.to)
-    else joined.push({...link})
+    else joined.push({from: link.from, to: link.to})
   }
-  return joined.filter(link => fixesCommonMarkBug(doc.slice(link.from, link.to)))
+  return joined.filter(link => fixesCommonMarkBug(doc.slice(link.from - offset, link.to - offset)))
 }
 
 // Spaces up to the same column for the tabs among the container
@@ -1002,10 +1018,49 @@ function inlineFollowsBase(tree: Tree, own: InlineParser, text: string, pair: In
     let inTree: any[] = []
     for (let child = node.node.firstChild; child; child = child.nextSibling) if (child.name != "QuoteMark") inTree.push(asElement(child, own))
     let found = differ(pair.fork, pair.up), base = differ(parser, upstream.parser as any)
-    follows = !inlineDifference(inTree, own, own.parseInline(content, node.from), own).length && within(found, base, extension)
+    let fixed = fixedLinkRecords(pair, compared, node.from)
+    follows = !inlineDifference(inTree, own, own.parseInline(content, node.from), own).length &&
+      within(found.filter(record => !fixed.has(record)), base, extension)
     return false
   }})
   return follows
+}
+
+// The records, as `inlineDifference` writes them, of the links and
+// images in the fork's and upstream's parses of `text` that `fixedLinks`
+// would excuse there, and of upstream's that refer to an invalid label,
+// and of the nodes in them. Where a fix splits off text in which an
+// extension takes a bracket, such a link can show in that text and
+// nowhere in the whole document.
+function fixedLinkRecords(pair: InlinePair, text: string, offset: number) {
+  let parses: [InlineParser, readonly any[], string][] = [
+    [pair.fork, pair.fork.parseInline(text, offset), "+"], [pair.up, pair.up.parseInline(text, offset), "-"]]
+  let isLink = (names: InlineParser, element: any) => /^(Link|Image)$/.test(names.nodeSet.types[element.type].name)
+  let links = ([names, elements]: [InlineParser, readonly any[], string]) => {
+    let out: Span[] = []
+    let walk = (elements: readonly any[]) => {
+      for (let element of elements) { if (isLink(names, element)) out.push(element); walk(element.children) }
+    }
+    walk(elements)
+    return out
+  }
+  let fixed = fixedLinkSpans(links(parses[0]), links(parses[1]), text, offset), records = new Set<string>()
+  for (let [names, elements, sign] of parses) {
+    let add = (element: any) => {
+      records.add(`${sign}${names.nodeSet.types[element.type].name} ${element.from}-${element.to}`)
+      for (let child of element.children) add(child)
+    }
+    let walk = (elements: readonly any[]) => {
+      for (let element of elements) {
+        let marks = element.children.map((child: any) => ({name: names.nodeSet.types[child.type].name, from: child.from, to: child.to}))
+        if (isLink(names, element) && (fixed.some(span => span.from <= element.from && element.to <= span.to) ||
+                                       sign == "-" && refersToInvalidLabel(marks, text, offset))) add(element)
+        else walk(element.children)
+      }
+    }
+    walk(elements)
+  }
+  return records
 }
 
 // `content` with the backticks `takenBackticks` would find in it, read by
