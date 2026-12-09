@@ -1299,6 +1299,11 @@ foo
 {LR:{LL:[foo]}{L::} {URL:/url}}
 `)
 
+  test("Link reference definitions (quoted, before a thematic break)", `
+{Q:{q:>} {LR:{LL:[b]}{L::} {URL:/v}}
+{q:>} {HR:---}}
+`)
+
   test("Paragraphs (example 189)", `
 {P:aaa}
 
@@ -3354,7 +3359,7 @@ bar>})}
 `)
 
   test("Images (example 586)", `
-{P:{Im:{L:![}{Ln:{L:[}foo{L:]}}{L:]}}}
+{P:![{Ln:{L:[}foo{L:]}}]}
 
 {P:[{Ln:{L:[}foo{L:]}}]: /url "title"}
 `)
@@ -3666,6 +3671,115 @@ describe("Custom Markdown tests", () => {
   test("Can immediately end an opened blockquote", `
 {Q:{q:>}}
 {P:word}
+`)
+
+  test("Ends an HTML block at a blank line inside a quote", `
+{Q:{q:>} {HB:<v>}
+{q:>}
+{q:>} {P:e}}
+`)
+
+  test("Starts a code span right after an escaped backtick", `
+{P:{Esc:\\\`}{C:{c:\`} {c:\`}}a\`}
+`)
+
+  test("Closes a code span opened inside a run of backticks after an escape", `
+{P:{Esc:\\\`}{C:{c:\`\`}a\`\`\`b{c:\`\`}}}
+`)
+
+  test("Closes a code span opened inside a run of backticks a failed span indexed", `
+{P:\`\`a {Esc:\\\`}{C:{c:\`\`\`}b{c:\`\`\`}}}
+`)
+
+  // A link without a destination refers to a label, which may be
+  // defined anywhere, so it is parsed as one whose label is defined. A
+  // label holds no unescaped bracket and isn't blank or longer than
+  // 999 characters, so no definition makes these links.
+  test("Doesn't parse a shortcut link whose text holds a bracket", `
+{P:[{Im:{L:![}g{L:]}}]}
+`)
+
+  test("Doesn't parse a shortcut link whose text holds a bracket in code", `
+{P:[a {C:{c:\`}[{c:\`}} b]}
+`)
+
+  test("Doesn't parse a collapsed link with blank text", `
+{P:[ ][]}
+`)
+
+  test("Doesn't parse a full reference link with a blank label", `
+{P:[a][ ]}
+`)
+
+  test("Parses a full reference link whose text holds brackets", `
+{P:{Ln:{L:[}{Im:{L:![}g{L:]}}{L:]}{LL:[b]}}}
+`)
+
+  it("Doesn't parse a shortcut link with a label over 999 characters", () => {
+    for (let [length, links] of [[999, 1], [1000, 0]]) {
+      let doc = "[" + "a".repeat(length) + "]", found = 0
+      parser.parse(doc).iterate({enter: node => { if (node.name == "Link") found++ }})
+      if (found != links) throw new Error(`${found} links in a label of ${length} characters`)
+    }
+  })
+
+  test("Doesn't parse a definition whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}o{L:]}}:(}
+`)
+
+  test("Doesn't parse an inline link whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}a{L:]}}(b(c )}
+`)
+
+  test("Parses a destination whose parentheses are balanced or escaped", `
+{P:{Ln:{L:[}a{L:]}{L:(}{URL:b(c)\\(}{L:)}}}
+`)
+
+  test("Parses a definition title that starts on a later line and spans lines", `
+{LR:{LL:[x]}{L::} {URL:/u}
+{LT:'b
+c'}}
+`)
+
+  test("Ends a definition before a title on later lines that junk follows", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c' d}
+`)
+
+  test("Ends a definition before an unclosed title on later lines", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c}
+
+{P:d}
+`)
+
+  test("Underlines the rest of a paragraph after a definition whose title doesn't close", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{SH1:'b
+{h:===}}
+`)
+
+  test("Parses a definition title on later lines in a quote", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}
+{q:>} {LT:'b
+{q:>} c'}}}
+`)
+
+  test("Ends a definition in a quote before a title on later lines that doesn't close", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}}
+{q:>} {P:'b
+{q:>} c}}
+`)
+
+  test("Doesn't parse a parenthesized definition title holding an unescaped parenthesis", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:(()}
+`)
+
+  test("Doesn't parse an inline link whose parenthesized title holds an unescaped parenthesis", `
+{P:{Ln:{L:[}a{L:]}}(/u (b(c))}
 `)
 
   it("Doesn't get confused by tabs indenting a list item", () => {

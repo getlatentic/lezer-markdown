@@ -1,6 +1,6 @@
 import {Tree, TreeFragment, IterMode, NodeProp} from "@lezer/common"
 import ist from "ist"
-import {parser, GFM, parseCode} from "../dist/index.js"
+import {parser, GFM, ItemsInLists, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -428,7 +428,7 @@ function foo() {
   })
 
   it("parses random ranges as their joined text", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b", "p|q"]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -436,7 +436,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
@@ -463,8 +463,8 @@ function foo() {
   }).timeout(30000)
 
   it("matches a fresh parse after random edits in random ranges", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
-    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b"]
+    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- ", "  1. "]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -472,7 +472,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
@@ -560,6 +560,53 @@ function foo() {
     let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
                                                              [{fromA: doc.length, toA: doc.length, fromB: doc.length, toB: doc2.length}], 0))
     compareTree(tree2, parser.parse(doc2))
+  })
+
+  // A table header line can end a paragraph without starting a block of
+  // its own, so reuse can't stop at the end of the paragraph before it.
+  it("doesn't stop reuse before a table that starts inside a paragraph", () => {
+    let p = parser.configure(GFM)
+    let doc = "a\n    |a|b|\n|-|-|\nx", at = doc.length - 1, doc2 = doc.slice(0, at) + "y"
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at + 1, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph it drops", () => {
+    let p = parser.configure(GFM)
+    let doc = "> a|b\n- a|b\n> - a|b\n- a|b\n> a|b\n> -|-\naa|bb\n    a|b\n-|-\n\ta|b\na\n1. a\n- x"
+    let at = 67, doc2 = doc.slice(0, at) + "=" + doc.slice(at)
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("starts or stops a table in a long paragraph when an edit changes a delimiter row that blocks it", () => {
+    let p = parser.configure(GFM), words = "some words here\n".repeat(1000)
+    let cases: [string, string, string][] = [
+      // The failed delimiter row on the second line goes, or comes.
+      ["x\n-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\n-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"],
+      // The same, on a line after the table parser settled.
+      ["x\nw\n" + words + "-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\nw\n" + words + "-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"]
+    ]
+    for (let [doc, from, to] of cases) {
+      let at = doc.indexOf(from), doc2 = doc.slice(0, at) + to + doc.slice(at + from.length)
+      for (let gap of [0, 128]) {
+        let fragments = TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                  [{fromA: at, toA: at + from.length, fromB: at, toB: at + to.length}], gap)
+        compareTree(p.parse(doc2, fragments), p.parse(doc2))
+      }
+    }
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph after a quote mark", () => {
+    let p = parser.configure(GFM)
+    let doc = "> > ---\n> > c\n> :\n> > :-\n" + "y".repeat(200), at = doc.length
+    let tree2 = p.parse(doc + "z", TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                             [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, p.parse(doc + "z"))
   })
 
   it("reuses the items before an edit in a tight list", () => {

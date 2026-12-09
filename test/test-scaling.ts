@@ -224,7 +224,7 @@ describe("Cached inline scans", () => {
       else if (ch == ")") { if (!depth) break; depth-- }
       else if (ch == "\\") escaped = true
     }
-    return pos
+    return depth ? -1 : pos
   }
   function freshUnescaped(text: string, ch: string, from: number) {
     for (let pos = from, escaped = false; pos < text.length; pos++) {

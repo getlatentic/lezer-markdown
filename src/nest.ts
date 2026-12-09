@@ -1,5 +1,6 @@
 import {SyntaxNode, Parser, Input, parseMixed, SyntaxNodeRef} from "@lezer/common"
-import {Type, MarkdownExtension} from "./markdown"
+import type {MarkdownExtension} from "./config"
+import {Type} from "./nodetypes"
 
 function leftOverSpace(node: SyntaxNode, from: number, to: number) {
   let ranges = []
