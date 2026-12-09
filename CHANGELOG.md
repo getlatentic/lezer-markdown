@@ -32,6 +32,10 @@ Stop reusing blocks only at a line break. A list item in a quote can end at the 
 
 Keep a node an inline parser adds as a prebuilt tree (`cx.elt(tree, at)`). 1.8.3 dropped it from the paragraph and from any emphasis around it.
 
+### New features
+
+The `ItemsInLists` extension lets a line inside a list start an empty item of either kind, or an ordered item of any number inside an ordered list, under paragraph text, where CommonMark won't let it interrupt the paragraph. An editor that indents an empty item to start a sub-list produces `- one\n  - `, which CommonMark reads as a setext underline, or as text when setext headings are off; with the extension it stays an item, as it did in 1.8.3 for an item of the list's own kind.
+
 ### Performance
 
 Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans, unopened emphasis closers and emphasis markers that are only partly used in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.

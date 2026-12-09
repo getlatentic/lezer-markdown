@@ -391,6 +391,20 @@ superscript using <code>^</code> markers.</p>
 and numbers between them as <code>Emoji</code> nodes.</p>
 </dd>
 </dl>
+<dl>
+<dt id="user-content-itemsinlists">
+  <code><strong><a href="#user-content-itemsinlists">ItemsInLists</a></strong>: <a href="#user-content-markdownconfig">MarkdownConfig</a></code></dt>
+
+<dd><p>Extension that lets a list item start under paragraph text inside
+a list, where CommonMark won't let it interrupt the paragraph: an
+empty item of either kind, and an ordered item of any number inside
+an ordered list. An editor that indents an empty item to start a
+sub-list produces <code>- one\n  - </code>, which CommonMark reads as a setext
+underline, or as text when setext headings are off; with this it
+stays a list item. Upstream @lezer/markdown does this by default for
+items of the list's own kind.</p>
+</dd>
+</dl>
 
 ### Extension
 
