@@ -6,7 +6,7 @@ parses always match a fresh parse, with or without parse ranges.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit; long lists reused in groups |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit; long lists reused in groups; long paragraphs reparsed in chunks; a faster full parse |
 
 ## What changed
 
@@ -71,6 +71,25 @@ parses always match a fresh parse, with or without parse ranges.
   balancing and nested deeper on every edit, so new nodes are grouped before
   balancing. After thousands of appends the tree is at most three levels
   deeper than a fresh parse.
+- **Long paragraphs.** A key in a paragraph reparsed all of it. A top-level
+  paragraph of 8 KB or more, in one parse range, is now tokenized in chunks
+  that end at word boundaries. A fresh parse makes them 2 KB or more, apart
+  from the last, and usually under 4 KB; the last chunk an edit reparses ends
+  where the next old chunk starts, so it can be shorter or a little longer. An
+  edit reparses the chunks around it and takes the others from the old tree
+  when the text each one read is unchanged and what it asked about the
+  delimiters before it gets the same answer. A chunk is sealed when nothing
+  later in tokenizing can reach its tokens, which are then kept as one part.
+  Delimiters are matched chunk by chunk, and a sealed chunk taken from the old
+  tree replays what matching it did when what it read below still holds.
+- **Full parse.** Every inline parser ran at every character of a paragraph.
+  The parsers this package ships, GFM's included, name the characters they can
+  match at, and the parser tries only those that can match at each character.
+  An inline parser from another package still runs at every character. The GFM
+  autolink start is found with character checks instead of a regexp at every
+  character not preceded by a word character, and a paragraph line whose first
+  non-space character can't start a block skips the built-in block-start
+  checks.
 - **Stopped parses.** Reading the next line can extend an open block, such as
   a quote, over that line. A parse stopped before processing the line kept the
   extended end, so its tree claimed text it never parsed. Open blocks now end at
@@ -87,18 +106,16 @@ whose last range is empty ends at that range's end.
 
 `pnpm bench`, Apple M-series, Node 26, against the published 1.8.3:
 
-| case | upstream 1.8.3 (ms) | this package (ms) |
+| case | upstream 1.8.3 (ms) | this build (ms) |
 |---|---:|---:|
-| key in a 100 KB paragraph | 28.1 | 13.6 |
-| key in a 1 MB paragraph | 1,481 | 158 |
-| key in a 50,000-item list | 166 | 0.8 |
-| 16,000 links in one paragraph | 522 | 33 |
-| 16,000 unclosed `<!--` | 284 | 20 |
-| 16,000 unclosed `<?` | 386 | 16 |
-| 16,000 unopened `a*` | 554 | 7 |
-
-A key in a paragraph still reparses that whole paragraph: the paragraph is the
-unit of inline parsing.
+| full parse of a 1 MB mixed document | 125 | 80 |
+| key in a 100 KB paragraph | 25.6 | 0.2 |
+| key in a 1 MB paragraph | 1,362 | 0.7 |
+| key in a 50,000-item list | 170 | 0.5 |
+| 16,000 links | 507 | 21 |
+| 16,000 unclosed `<!--` | 284 | 8 |
+| 16,000 unclosed `<?` | 386 | 6 |
+| 16,000 unopened `a*` | 525 | 5 |
 
 ## Use it
 
@@ -372,6 +389,20 @@ superscript using <code>^</code> markers.</p>
 
 <dd><p>Extension that parses two colons with only letters, underscores,
 and numbers between them as <code>Emoji</code> nodes.</p>
+</dd>
+</dl>
+<dl>
+<dt id="user-content-itemsinlists">
+  <code><strong><a href="#user-content-itemsinlists">ItemsInLists</a></strong>: <a href="#user-content-markdownconfig">MarkdownConfig</a></code></dt>
+
+<dd><p>Extension that lets a list item start under paragraph text inside
+a list, where CommonMark won't let it interrupt the paragraph: an
+empty item of either kind, and an ordered item of any number inside
+an ordered list. An editor that indents an empty item to start a
+sub-list produces <code>- one\n  - </code>, which CommonMark reads as a setext
+underline, or as text when setext headings are off; with this it
+stays a list item. Upstream @lezer/markdown does this by default for
+items of the list's own kind.</p>
 </dd>
 </dl>
 
@@ -708,19 +739,25 @@ block parsing</a>.</p>
 </dt>
 
 <dd><p>Inline parsing functions get access to this context, and use it to
-read the content and emit syntax nodes.</p>
+read the content and emit syntax nodes. A long paragraph is parsed
+in chunks that a later parse reuses by the text each call read, so
+a parser should not keep what it read in one call for a later one.</p>
 <dl><dt id="user-content-inlinecontext.parser">
   <code><strong><a href="#user-content-inlinecontext.parser">parser</a></strong>: <a href="#user-content-markdownparser">MarkdownParser</a></code></dt>
 
 <dd><p>The parser that is being used.</p>
-</dd><dt id="user-content-inlinecontext.text">
-  <code><strong><a href="#user-content-inlinecontext.text">text</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
-
-<dd><p>The text of this inline section.</p>
 </dd><dt id="user-content-inlinecontext.offset">
   <code><strong><a href="#user-content-inlinecontext.offset">offset</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
-<dd><p>The starting offset of the section in the document.</p>
+<dd><p>The starting offset of the section in the document. A parser that
+reads it is taken to depend on where the section starts.</p>
+</dd><dt id="user-content-inlinecontext.text">
+  <code><strong><a href="#user-content-inlinecontext.text">text</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
+
+<dd><p>The text of this inline section. A parser that reads it directly
+is taken to depend on all of it, so the parse of a long paragraph
+can't reuse its earlier work around that parser's matches. Prefer
+<a href="#user-content-inlinecontext.char"><code>char</code></a> and <a href="#user-content-inlinecontext.slice"><code>slice</code></a>.</p>
 </dd><dt id="user-content-inlinecontext.char">
   <code><strong><a href="#user-content-inlinecontext.char">char</a></strong>(<a id="user-content-inlinecontext.char^pos" href="#user-content-inlinecontext.char^pos">pos</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>) → <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
@@ -729,7 +766,8 @@ position.</p>
 </dd><dt id="user-content-inlinecontext.end">
   <code><strong><a href="#user-content-inlinecontext.end">end</a></strong>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a></code></dt>
 
-<dd><p>The position of the end of this inline section.</p>
+<dd><p>The position of the end of this inline section. A parser that
+reads it is taken to depend on where the section ends.</p>
 </dd><dt id="user-content-inlinecontext.slice">
   <code><strong><a href="#user-content-inlinecontext.slice">slice</a></strong>(<a id="user-content-inlinecontext.slice^from" href="#user-content-inlinecontext.slice^from">from</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>, <a id="user-content-inlinecontext.slice^to" href="#user-content-inlinecontext.slice^to">to</a>: <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Number">number</a>) → <a href="https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String">string</a></code></dt>
 

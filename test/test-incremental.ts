@@ -1,6 +1,6 @@
-import {Tree, TreeFragment, IterMode} from "@lezer/common"
+import {Tree, TreeFragment, IterMode, NodeProp} from "@lezer/common"
 import ist from "ist"
-import {parser, GFM, parseCode} from "../dist/index.js"
+import {parser, GFM, ItemsInLists, parseCode} from "../dist/index.js"
 import {compareTree} from "./compare-tree.js"
 
 let doc1 = `
@@ -428,7 +428,7 @@ function foo() {
   })
 
   it("parses random ranges as their joined text", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "p|q"]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b", "p|q"]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -436,7 +436,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
@@ -463,8 +463,8 @@ function foo() {
   }).timeout(30000)
 
   it("matches a fresh parse after random edits in random ranges", () => {
-    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)"]
-    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- "]
+    let lines = ["a", "| a | b |", "|-|-|", "", "===", "> a", "> ", "- a", "  a", "    a", "```", "1. a", "> - a", "a  ", "<div>", "# a", "*b* [l](u)", "  - ", "   1. ", "- ", "  5. b"]
+    let inserts = ["x", "\n", "|-|-|", "===", "> ", "", "- ", "  1. "]
     let seed = 0
     let random = (n: number) => {
       seed = (seed + 0x6d2b79f5) | 0
@@ -472,7 +472,7 @@ function foo() {
       t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
       return ((t ^ (t >>> 14)) >>> 0) % n
     }
-    for (let p of [parser, parser.configure(GFM)]) for (let run = 1; run <= 5000; run++) {
+    for (let p of [parser, parser.configure(GFM), parser.configure([GFM, ItemsInLists])]) for (let run = 1; run <= 5000; run++) {
       seed = run
       let doc = Array.from({length: 3 + random(8)}, () => lines[random(lines.length)]).join("\n")
       let cuts = Array.from({length: 2 * (1 + random(3))}, () => random(doc.length + 1)).sort((a, b) => a - b)
@@ -562,6 +562,53 @@ function foo() {
     compareTree(tree2, parser.parse(doc2))
   })
 
+  // A table header line can end a paragraph without starting a block of
+  // its own, so reuse can't stop at the end of the paragraph before it.
+  it("doesn't stop reuse before a table that starts inside a paragraph", () => {
+    let p = parser.configure(GFM)
+    let doc = "a\n    |a|b|\n|-|-|\nx", at = doc.length - 1, doc2 = doc.slice(0, at) + "y"
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at + 1, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph it drops", () => {
+    let p = parser.configure(GFM)
+    let doc = "> a|b\n- a|b\n> - a|b\n- a|b\n> a|b\n> -|-\naa|bb\n    a|b\n-|-\n\ta|b\na\n1. a\n- x"
+    let at = 67, doc2 = doc.slice(0, at) + "=" + doc.slice(at)
+    let tree2 = p.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                        [{fromA: at, toA: at, fromB: at, toB: at + 1}], 0))
+    compareTree(tree2, p.parse(doc2))
+  })
+
+  it("starts or stops a table in a long paragraph when an edit changes a delimiter row that blocks it", () => {
+    let p = parser.configure(GFM), words = "some words here\n".repeat(1000)
+    let cases: [string, string, string][] = [
+      // The failed delimiter row on the second line goes, or comes.
+      ["x\n-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\n-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"],
+      // The same, on a line after the table parser settled.
+      ["x\nw\n" + words + "-|-\n" + words + "c|d\n-|-\n" + words, "-|-", "-a-"],
+      ["x\nw\n" + words + "-a-\n" + words + "c|d\n-|-\n" + words, "-a-", "-|-"]
+    ]
+    for (let [doc, from, to] of cases) {
+      let at = doc.indexOf(from), doc2 = doc.slice(0, at) + to + doc.slice(at + from.length)
+      for (let gap of [0, 128]) {
+        let fragments = TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                  [{fromA: at, toA: at + from.length, fromB: at, toB: at + to.length}], gap)
+        compareTree(p.parse(doc2, fragments), p.parse(doc2))
+      }
+    }
+  })
+
+  it("doesn't stop reuse before the rest of a paragraph after a quote mark", () => {
+    let p = parser.configure(GFM)
+    let doc = "> > ---\n> > c\n> :\n> > :-\n" + "y".repeat(200), at = doc.length
+    let tree2 = p.parse(doc + "z", TreeFragment.applyChanges(TreeFragment.addTree(p.parse(doc)),
+                                                             [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, p.parse(doc + "z"))
+  })
+
   it("reuses the items before an edit in a tight list", () => {
     let doc = "- top\n" + Array.from({length: 2000}, (_, i) => `  - item ${i} with *some* text\n`).join("")
     let tree = parser.parse(doc), at = doc.indexOf("\n", doc.length >> 1)
@@ -641,6 +688,137 @@ function foo() {
       }
     }
   }).timeout(30000)
+
+  it("records in each node at least what its children read past it", () => {
+    let readEnd = (tree: Tree, pos: number) => pos + tree.length + (tree.prop(NodeProp.lookAhead) || 0)
+    let check = (tree: Tree, pos: number, doc: string) => {
+      let end = readEnd(tree, pos)
+      tree.children.forEach((child, i) => {
+        if (!(child instanceof Tree)) return
+        let at = pos + tree.positions[i]
+        if (tree.type.id && readEnd(child, at) > end)
+          throw new Error(`${child.type.name || "group"} at ${at} reads past ${tree.type.name || "group"} at ${pos} in ${JSON.stringify(doc)}`)
+        check(child, at, doc)
+      })
+    }
+    let p = parser.configure(GFM), doc = "1. a\n   > b c\n| a | b |\n|-|-|\n\n- x\n\n  y\n"
+    let tree = p.parse(doc)
+    for (let at = 0; at < doc.length; at++) {
+      let next = doc.slice(0, at) + "z" + doc.slice(at)
+      let inc = p.parse(next, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+      for (let i = 0; i < inc.children.length; i++) check(inc.children[i] as Tree, inc.positions[i], next)
+    }
+  })
+
+  it("reuses every block whose reads end before an edit", () => {
+    let doc = "", starts: number[] = []
+    for (let i = 0; i < 100; i++) { starts.push(doc.length); doc += `paragraph ${i}\n\n` }
+    let tree = parser.parse(doc), old = new Set<Tree>()
+    for (let ch = tree.topNode.firstChild; ch; ch = ch.nextSibling) old.add(ch.tree!)
+    let at = starts[50] + 4
+    let doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+    let tree2 = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+    compareTree(tree2, parser.parse(doc2))
+    let reused: number[] = []
+    for (let ch = tree2.topNode.firstChild, i = 0; ch; ch = ch.nextSibling, i++) if (old.has(ch.tree!)) reused.push(i)
+    // Paragraph 49 read only its line and the blank line after it.
+    ist(reused.slice(0, 50).join(), Array.from({length: 50}, (_, i) => i).join())
+    ist(reused.indexOf(50), -1)
+  })
+
+  // The paragraph after a definition continues the one the definition
+  // was taken from, so reuse may neither start at it nor stop before it.
+  for (let [name, doc, from, to, insert] of [
+    ["starts at the paragraph after a definition", "[a]: b\n    c\n", 0, 6, "# h"],
+    ["stops before the paragraph after a definition", "[a]: b\n    c\nd\n", 13, 14, "e"],
+    ["stops between two definitions", "[a]: b\n[c]: d\n    e\nf\n", 20, 21, "g"],
+    ["starts at a lazy paragraph after a definition", "> [a]: b\n    c\n", 0, 8, "> # h"],
+  ] as const) it(`reparses when reuse ${name}`, () => {
+    let doc2 = doc.slice(0, from) + insert + doc.slice(to)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                              [{fromA: from, toA: to, fromB: from, toB: from + insert.length}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("doesn't resume directly after an indented code block that took in blank quote lines", () => {
+    let doc = ">- a\n>\n>       code\n>\n", at = 3, doc2 = doc.slice(0, at) + "b" + doc.slice(at)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: at, toA: at, fromB: at, toB: at + 1}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("doesn't reuse nodes past the end of the parse's last range", () => {
+    let doc = "p\n\nq\n", ranges = [{from: 0, to: 2}]
+    compareTree(parser.parse(doc, TreeFragment.addTree(parser.parse(doc)), ranges), parser.parse(doc, [], ranges))
+  })
+
+  it("reuses no block from a tree that doesn't record its reads", () => {
+    let strip = (tree: Tree): Tree => new Tree(tree.type, tree.children.map(ch => ch instanceof Tree ? strip(ch) : ch), tree.positions,
+                                               tree.length, tree.propValues.filter(([prop]) => prop != (NodeProp.lookAhead as any).id))
+    let doc = "a paragraph\n\n".repeat(50), at = doc.length - 3, doc2 = doc.slice(0, at) + "x" + doc.slice(at)
+    let reused = (old: Tree) => {
+      let seen = new Set<Tree>(), count = 0
+      for (let cur = old.cursor(); cur.next();) if (cur.tree) seen.add(cur.tree)
+      let tree = parser.parse(doc2, TreeFragment.applyChanges(TreeFragment.addTree(old), [{fromA: at, toA: at, fromB: at, toB: at + 1}]))
+      compareTree(tree, parser.parse(doc2))
+      for (let cur = tree.cursor(); cur.next();) if (cur.tree && seen.has(cur.tree)) count++
+      return count
+    }
+    let stripped = strip(parser.parse(doc))
+    ist(stripped.topNode.firstChild!.tree!.prop(NodeProp.lookAhead), undefined)
+    ist(reused(parser.parse(doc)), 0, ">")
+    ist(reused(stripped), 0)
+  })
+
+  it("reparses when reuse starts at a group that begins with the paragraph after a definition", () => {
+    let doc = ""
+    for (let i = 0; i < 300; i++) doc += `[a${i}]: b\n    c\n\n`
+    let tree = parser.parse(doc)
+    for (let i = 0; i < 300; i += 7) {
+      let from = doc.indexOf(`[a${i}]`), to = doc.indexOf("\n", from), doc2 = doc.slice(0, from) + "# h" + doc.slice(to)
+      let fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: from, toA: to, fromB: from, toB: from + 3}])
+      compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    }
+  })
+
+  for (let [name, doc, edit] of [
+    ["an indented code block", "a\n\n    code\n\n\nafter\n", "    "],
+    ["a list item", "- a\n\n  b\n\n\nafter\n", "  "],
+    ["a fenced code block", "```\ncode\n\nafter\n", "```\n"],
+    ["a quote", "> q\nlazy\n\nafter\n", "> "],
+    ["an HTML block", "<div>\nx\n\nafter\n", "</div>"],
+  ] as const) it(`reparses ${name} when an edit changes a line it read past its end`, () => {
+    let at = doc.indexOf("after"), doc2 = doc.slice(0, at) + edit + doc.slice(at)
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)),
+                                              [{fromA: at, toA: at, fromB: at, toB: at + edit.length}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("reparses a block that ends a group when an edit changes the line it read past the group", () => {
+    let units = ["para\n\n", "    code\n\n", "- item\n\n", "> quote\n\n", "```\nfence\n```\n\n", "<div>\nhtml\n\n"]
+    let doc = ""
+    for (let i = 0; i < 40; i++) doc += units[i % units.length]
+    let tree = parser.parse(doc)
+    ist(tree.children.some(ch => ch instanceof Tree && ch.type.isAnonymous))
+    for (let at = doc.indexOf("> quote\n\n"); at >= 0; at = doc.indexOf("> quote\n\n", at + 1)) {
+      let blank = at + 8, doc2 = doc.slice(0, blank) + "x\n" + doc.slice(blank)
+      let fragments = TreeFragment.applyChanges(TreeFragment.addTree(tree), [{fromA: blank, toA: blank, fromB: blank, toB: blank + 2}])
+      compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+    }
+  })
+
+  it("never resumes inside a list after its last item", () => {
+    let doc = ">-\n> - \t\n>", doc2 = ">\t-\n> - \t\n>"
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc)), [{fromA: 1, toA: 1, fromB: 1, toB: 2}])
+    compareTree(parser.parse(doc2, fragments), parser.parse(doc2))
+  })
+
+  it("finds the line break before a line that starts after an empty range", () => {
+    let doc = "  >\t   >", doc2 = "\n\t   >"
+    let fragments = TreeFragment.applyChanges(TreeFragment.addTree(parser.parse(doc, [], [{from: 0, to: 1}, {from: 4, to: 4}, {from: 4, to: 8}])),
+                                              [{fromA: 0, toA: 3, fromB: 0, toB: 1}])
+    let ranges = [{from: 0, to: 1}, {from: 2, to: 2}, {from: 2, to: 6}]
+    compareTree(parser.parse(doc2, fragments, ranges), parser.parse(doc2, [], ranges))
+  })
 
   it("parses `>` and a tab alike when they open a quote and when they continue one", () => {
     let doc = "\n>\t e\n>>", doc2 = ">" + doc

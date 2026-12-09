@@ -77,6 +77,23 @@ describe("GFM autolinks in one long paragraph", () => {
   it("takes linear time in the number of URLs in an open link before trailing dots", () => linear(copies => "[www.a.b/".repeat(copies) + ".".repeat(copies)))
 })
 
+describe("A paragraph in a quote", () => {
+  // Inserting each mark shifted the nodes after it, which dominates
+  // only past about 100000 marks.
+  it("takes linear time in the number of quote marks among inline nodes", () => linear(copies => "> a *x* b\n".repeat(copies * 8))).timeout(20000)
+  it("takes linear time in the number of quote marks inside one inline node", () => linear(copies => "> *a\n" + "> b\n".repeat(copies) + "> c*\n"))
+})
+
+// A paragraph that starts like a link reference definition is checked
+// line by line until the definition ends or can no longer succeed.
+describe("A paragraph that starts like a link reference definition", () => {
+  const lines = (first: string) => (copies: number) => first + "c\n".repeat(copies)
+  it("takes linear time in the lines after a title that stays open", () => linear(lines("[a]: b '\n")))
+  it("takes linear time in the lines after a label that stays open", () => linear(lines("[a\n")))
+  it("takes linear time in the lines after text that follows the URL", () => linear(lines("[a]: b c\n")))
+  it("takes linear time in the lines after text that follows the title", () => linear(lines("[a]: b 'x' y\n")))
+})
+
 // Past a few thousand levels, collecting the deep tree costs more than
 // parsing it, so these stay below that. Collection still adds pauses
 // that grow with the heap, which pushed the ratio to 26 once in a full
@@ -207,7 +224,7 @@ describe("Cached inline scans", () => {
       else if (ch == ")") { if (!depth) break; depth-- }
       else if (ch == "\\") escaped = true
     }
-    return pos
+    return depth ? -1 : pos
   }
   function freshUnescaped(text: string, ch: string, from: number) {
     for (let pos = from, escaped = false; pos < text.length; pos++) {
@@ -267,7 +284,7 @@ describe("Cached inline scans", () => {
       if (text[at] != "`" || at && text[at - 1] == "`") return
       let end = at
       while (text[end] == "`") end++
-      ist(cx.closingBacktickRun(at), freshBacktickRun(text, end - at, end))
+      ist(cx.closingBacktickRun(at, end - at), freshBacktickRun(text, end - at, end))
     })
   })
 

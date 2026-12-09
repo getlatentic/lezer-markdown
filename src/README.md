@@ -57,6 +57,8 @@ The code is licensed under an MIT license.
 
 @Emoji
 
+@ItemsInLists
+
 ### Extension
 
 The parser can, to a certain extent, be extended to handle additional
