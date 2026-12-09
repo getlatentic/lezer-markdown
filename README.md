@@ -6,7 +6,7 @@ parses always match a fresh parse, with or without parse ranges.
 
 | this package | upstream base | change |
 |---|---|---|
-| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit; long lists reused in groups |
+| 1.0.0 | 1.8.3 | Linear-time links, autolinks, GFM autolinks, inline HTML, code spans and emphasis closers; exact incremental reuse; correct parse ranges; tight lists reused above an edit; long lists reused in groups; long paragraphs reparsed in chunks; a faster full parse |
 
 ## What changed
 
@@ -71,6 +71,25 @@ parses always match a fresh parse, with or without parse ranges.
   balancing and nested deeper on every edit, so new nodes are grouped before
   balancing. After thousands of appends the tree is at most three levels
   deeper than a fresh parse.
+- **Long paragraphs.** A key in a paragraph reparsed all of it. A top-level
+  paragraph of 8 KB or more, in one parse range, is now tokenized in chunks
+  that end at word boundaries. A fresh parse makes them 2 KB or more, apart
+  from the last, and usually under 4 KB; the last chunk an edit reparses ends
+  where the next old chunk starts, so it can be shorter or a little longer. An
+  edit reparses the chunks around it and takes the others from the old tree
+  when the text each one read is unchanged and what it asked about the
+  delimiters before it gets the same answer. A chunk is sealed when nothing
+  later in tokenizing can reach its tokens, which are then kept as one part.
+  Delimiters are matched chunk by chunk, and a sealed chunk taken from the old
+  tree replays what matching it did when what it read below still holds.
+- **Full parse.** Every inline parser ran at every character of a paragraph.
+  The parsers this package ships, GFM's included, name the characters they can
+  match at, and the parser tries only those that can match at each character.
+  An inline parser from another package still runs at every character. The GFM
+  autolink start is found with character checks instead of a regexp at every
+  character not preceded by a word character, and a paragraph line whose first
+  non-space character can't start a block skips the built-in block-start
+  checks.
 - **Stopped parses.** Reading the next line can extend an open block, such as
   a quote, over that line. A parse stopped before processing the line kept the
   extended end, so its tree claimed text it never parsed. Open blocks now end at
@@ -87,18 +106,16 @@ whose last range is empty ends at that range's end.
 
 `pnpm bench`, Apple M-series, Node 26, against the published 1.8.3:
 
-| case | upstream 1.8.3 (ms) | this package (ms) |
+| case | upstream 1.8.3 (ms) | this build (ms) |
 |---|---:|---:|
-| key in a 100 KB paragraph | 28.1 | 13.6 |
-| key in a 1 MB paragraph | 1,481 | 158 |
-| key in a 50,000-item list | 166 | 0.8 |
-| 16,000 links in one paragraph | 522 | 33 |
-| 16,000 unclosed `<!--` | 284 | 20 |
-| 16,000 unclosed `<?` | 386 | 16 |
-| 16,000 unopened `a*` | 554 | 7 |
-
-A key in a paragraph still reparses that whole paragraph: the paragraph is the
-unit of inline parsing.
+| full parse of a 1 MB mixed document | 125 | 80 |
+| key in a 100 KB paragraph | 25.6 | 0.2 |
+| key in a 1 MB paragraph | 1,362 | 0.7 |
+| key in a 50,000-item list | 170 | 0.5 |
+| 16,000 links | 507 | 21 |
+| 16,000 unclosed `<!--` | 284 | 8 |
+| 16,000 unclosed `<?` | 386 | 6 |
+| 16,000 unopened `a*` | 525 | 5 |
 
 ## Use it
 
