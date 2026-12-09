@@ -61,6 +61,43 @@ function keyInList({parser, TreeFragment}, items) {
   return median(times)
 }
 
+// A full parse of a document of about `size` bytes that mixes the
+// common blocks and inline syntax.
+function mixed({parser}, size) {
+  let section = i => `## Section ${i}
+
+Some prose with *emphasis*, **strong text**, a [link](https://example.com/${i}) and \`code\`.
+See https://example.com/docs or www.example.org for more, or mail team@example.com.
+A second line of the paragraph runs on with plain words and a few more of them.
+
+- an item with a [reference][ref]
+- another item with ~~struck~~ text
+  1. a nested ordered item
+
+> A quote that holds *emphasis* and \`code\`.
+
+\`\`\`js
+let x = ${i}
+\`\`\`
+
+| name | value |
+|------|------:|
+| a    | ${i}  |
+
+[ref]: https://example.com/ref
+`
+  let parts = [], length = 0
+  for (let i = 0; length < size; i++) { let text = section(i); parts.push(text); length += text.length }
+  let doc = parts.join("\n"), times = []
+  parser.parse(doc)
+  for (let i = 0; i < 5; i++) {
+    let start = performance.now()
+    parser.parse(doc)
+    times.push(performance.now() - start)
+  }
+  return median(times)
+}
+
 // A full parse of one paragraph that repeats `unit`.
 function repeated({parser}, unit, count) {
   let doc = unit.repeat(count), times = []
@@ -74,6 +111,7 @@ function repeated({parser}, unit, count) {
 }
 
 const rows = [
+  ["full parse of a 1 MB mixed document", s => mixed(s, 1024 * 1024)],
   ["key in a 100 KB paragraph", s => keyInParagraph(s, 100 * 1024)],
   ["key in a 1 MB paragraph", s => keyInParagraph(s, 1024 * 1024)],
   ["key in a 50,000-item list", s => keyInList(s, 50000)],

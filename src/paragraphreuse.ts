@@ -2,8 +2,8 @@ import {Tree, NodeProp, TreeFragment} from "@lezer/common"
 
 // A long paragraph at the top level keeps what a later parse needs to
 // rebuild it from the parts an edit left alone: the inline tokens of
-// each stretch of it, the trees built from them, and the state that
-// decided which lines continue it. It also records the parser that
+// each stretch of it, what matching their delimiters did, and the
+// state that decided which lines continue it. It also records the parser that
 // built it, since another configuration tokenizes and continues lines
 // differently, and only that parser reuses it.
 
@@ -11,7 +11,7 @@ import {Tree, NodeProp, TreeFragment} from "@lezer/common"
 /// depended on besides its text. Tokens are the inline parse's parts
 /// before emphasis is matched: elements, delimiters, and empty slots.
 export interface TokenChunk {
-  /// The chunk's start, relative to the tree that stores it.
+  /// The chunk's start, relative to the paragraph.
   readonly from: number
   readonly length: number
   /// How many characters before and after the chunk's start its parse
@@ -26,20 +26,24 @@ export interface TokenChunk {
   /// link does to the link starts before it.
   readonly invalidatesLinkStarts: boolean
   /// The tokens, at the positions they had when the chunk started at
-  /// `base`. A chunk that nothing after it could reach holds them as
-  /// one tree element. `collapsed` is set when the tokens hold such an
-  /// element, the chunk's own or one of a chunk joined to it.
+  /// `base`. A chunk that nothing later in tokenizing could reach holds
+  /// them as one sealed part, and is `sealed`. `holdsSealed` is set
+  /// when the tokens hold such a part, the chunk's own or one of a
+  /// chunk joined to it.
   readonly tokens: readonly unknown[]
   readonly base: number
-  readonly collapsed: boolean
-  /// Whether the chunk was built while chunks could not become one tree
-  /// element, because an inline parser had looked up an opener matched
-  /// at the end.
+  readonly sealed: boolean
+  readonly holdsSealed: boolean
+  /// Whether the chunk was built while chunks could not be sealed,
+  /// because an inline parser had looked up an opener matched at the
+  /// end.
   readonly keptForLookups: boolean
+  /// For a sealed chunk, what matching its delimiters read below it and
+  /// did (a `MatchMemo`).
+  readonly match: unknown
 }
 
-/// The token chunks a tree built for one stretch of a long paragraph
-/// holds. Matching emphasis never crossed the tree's edges.
+/// The token chunks of a long paragraph, on the paragraph's node.
 export const tokenChunks = new NodeProp<readonly TokenChunk[]>({perNode: true})
 
 // Once a paragraph's leaf parsers stop changing state, whether a line
@@ -54,40 +58,11 @@ export const settledLines = new NodeProp<string>({perNode: true})
 /// tokens.
 export const looksUpMatchedProp = new NodeProp<boolean>({perNode: true})
 
-/// A stretch of the old paragraph whose tree a later parse may take.
-export interface OldGroup {
-  readonly tree: Tree
-  readonly chunks: readonly TokenChunk[]
-}
-
 /// A token chunk of the old paragraph that still holds, at its place in
 /// the new document.
 export interface UsableChunk {
   readonly from: number
   readonly chunk: TokenChunk
-  readonly group: OldGroup
-  /// The chunk's index in `group.chunks`.
-  readonly index: number
-}
-
-// The trees holding token chunks under an old paragraph, in order, with
-// their starts. Building the paragraph may have grouped them under
-// anonymous nodes to balance it. False when the paragraph wasn't built
-// from such trees.
-function collectGroups(tree: Tree, pos: number, out: {at: number, group: OldGroup}[]): boolean {
-  for (let i = 0; i < tree.children.length; i++) {
-    // `| 0` keeps the position a small integer. Read from a positions
-    // array that holds doubles it arrives boxed, and every reused
-    // chunk's position derives from it; a boxed number stored once in
-    // an InlineContext field makes V8 box that field in every later
-    // parse, which slows each inline parser's reads.
-    let child = tree.children[i], at = (pos + tree.positions[i]) | 0
-    if (!(child instanceof Tree)) return false
-    let chunks = child.prop(tokenChunks)
-    if (chunks) out.push({at, group: {tree: child, chunks}})
-    else if (!child.type.isAnonymous || !collectGroups(child, at, out)) return false
-  }
-  return true
 }
 
 /// The parser that built a long top-level paragraph.
@@ -121,7 +96,12 @@ export class OldParagraph {
       node = node.parent
     }
     if (!node.tree || !node.parent || node.parent.type.id != document || node.tree.prop(parsedBy) != parser) return null
-    return new OldParagraph(fragments, source, node.from, node.to, node.tree, node.tree.prop(settledLines))
+    // `| 0` keeps the positions small integers. Read from a positions
+    // array that holds doubles they arrive boxed, and every reused
+    // chunk's position derives from them; a boxed number stored once in
+    // an InlineContext field makes V8 box that field in every later
+    // parse, which slows each inline parser's reads.
+    return new OldParagraph(fragments, source, node.from | 0, node.to | 0, node.tree, node.tree.prop(settledLines))
   }
 
   /// A fragment of the old tree that kept the new document's text from
@@ -136,13 +116,11 @@ export class OldParagraph {
   /// they read up to them. Null when the old paragraph wasn't parsed
   /// in chunks.
   chunks(from: number, to: number): ReusableChunks | null {
-    let groups: {at: number, group: OldGroup}[] = [], usable: UsableChunk[] = []
-    if (!collectGroups(this.tree, this.from, groups)) return null
-    for (let {at, group} of groups) {
-      for (let index = 0; index < group.chunks.length; index++) {
-        let chunk = group.chunks[index], moved = this.moved(chunk, at + chunk.from, from, to)
-        if (moved != null) usable.push({from: moved, chunk, group, index})
-      }
+    let chunks = this.tree.prop(tokenChunks), usable: UsableChunk[] = []
+    if (!chunks) return null
+    for (let chunk of chunks) {
+      let moved = this.moved(chunk, this.from + chunk.from, from, to)
+      if (moved != null) usable.push({from: moved, chunk})
     }
     return new ReusableChunks(usable, !!this.tree.prop(looksUpMatchedProp))
   }
