@@ -48,6 +48,46 @@ describe("CommonMark spec", () => {
 {Q:{q:>}		{CB:{cT:foo}}}
 `)
 
+  test("Tabs after a quote marker keep the columns past its space", `
+{Q:{q:>}	  {CB:{cT:foo}}}
+`)
+
+  // A line that doesn't continue every open container can start an
+  // empty list item or a list starting past 1. Only a line inside them
+  // all continues a paragraph that those would otherwise interrupt.
+  test("A lazy line can start an empty list item", `
+{Q:{q:>} {P:a}}
+{BL:{LI:{l:*}}}
+`)
+
+  test("A lazy line can start an ordered list past 1", `
+{BL:{LI:{l:-} {P:a}}}
+{OL:{LI:{l:2.} {P:x}}}
+`)
+
+  // A custom HTML tag can't interrupt a paragraph, so the line is text
+  // that continues it, which is what makes it lazy.
+  test("A lazy custom HTML tag continues the paragraph", `
+{Q:{q:>} {P:a
+{HT:<x-y>}}}
+`)
+
+  test("A line inside a list item continues a paragraph an empty item would interrupt", `
+{BL:{LI:{l:-} {SH2:a
+  {h:-}}}}
+`)
+
+  test("A line inside a list item continues a paragraph an ordered list past 1 would interrupt", `
+{OL:{LI:{l:1.} {P:a
+   2. b}}}
+`)
+
+  test("Tabs after a continuing quote marker keep the columns past its space", `
+{Q:{q:>} {P:a}
+{q:>}
+{q:>}	  {CB:{cT:foo}}}
+`)
+
   test("Tabs (example 7)", `
 {BL:{LI:{l:-}		{CB:{cT:foo}}}}
 `)
@@ -1053,6 +1093,67 @@ line2
 {P:{Ln:{L:[}foo{L:]}}}
 `)
 
+  test("Link reference definitions (parenthesized title over lines)", `
+{LR:{LL:[foo]}{L::} {URL:/url} {LT:(the
+title)}}
+
+{P:{Ln:{L:[}foo{L:]}}}
+`)
+
+  test("Link reference definitions (line after a title over lines)", `
+{LR:{LL:[foo]}{L::} {URL:/url} {LT:'the
+title'}}
+{P:bar}
+`)
+
+  // The lines after a definition are the rest of the paragraph it was
+  // taken from, so a line that can't interrupt a paragraph stays text.
+  test("Link reference definitions (indented line after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+    {P:bar}
+`)
+
+  test("Link reference definitions (lazy line after a definition in a quote)", `
+{Q:{q:>} {LR:{LL:[foo]}{L::} {URL:/url}}
+    {P:bar}}
+`)
+
+  test("Link reference definitions (line after a definition in a quote)", `
+{Q:{q:>} {LR:{LL:[foo]}{L::} {URL:/url}}
+{q:>}     {P:bar}}
+`)
+
+  test("Link reference definitions (ordered list from 2 after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:2. bar}
+`)
+
+  test("Link reference definitions (empty list item after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:-}
+`)
+
+  test("Link reference definitions (HTML tag after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:{HT:<x-y>}}
+`)
+
+  test("Link reference definitions (thematic break after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{HR:---}
+`)
+
+  test("Link reference definitions (equals line after a definition)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{P:===}
+`)
+
+  test("Link reference definitions (indented line after two definitions)", `
+{LR:{LL:[foo]}{L::} {URL:/url}}
+{LR:{LL:[bar]}{L::} {URL:/url}}
+    {P:baz}
+`)
+
   test("Link reference definitions (example 166)", `
 {P:{Ln:{L:[}foo{L:]}}: /url 'title}
 
@@ -1196,6 +1297,11 @@ foo
 
   test("Link reference definitions (example 188)", `
 {LR:{LL:[foo]}{L::} {URL:/url}}
+`)
+
+  test("Link reference definitions (quoted, before a thematic break)", `
+{Q:{q:>} {LR:{LL:[b]}{L::} {URL:/v}}
+{q:>} {HR:---}}
 `)
 
   test("Paragraphs (example 189)", `
@@ -3253,7 +3359,7 @@ bar>})}
 `)
 
   test("Images (example 586)", `
-{P:{Im:{L:![}{Ln:{L:[}foo{L:]}}{L:]}}}
+{P:![{Ln:{L:[}foo{L:]}}]}
 
 {P:[{Ln:{L:[}foo{L:]}}]: /url "title"}
 `)
@@ -3567,6 +3673,115 @@ describe("Custom Markdown tests", () => {
 {P:word}
 `)
 
+  test("Ends an HTML block at a blank line inside a quote", `
+{Q:{q:>} {HB:<v>}
+{q:>}
+{q:>} {P:e}}
+`)
+
+  test("Starts a code span right after an escaped backtick", `
+{P:{Esc:\\\`}{C:{c:\`} {c:\`}}a\`}
+`)
+
+  test("Closes a code span opened inside a run of backticks after an escape", `
+{P:{Esc:\\\`}{C:{c:\`\`}a\`\`\`b{c:\`\`}}}
+`)
+
+  test("Closes a code span opened inside a run of backticks a failed span indexed", `
+{P:\`\`a {Esc:\\\`}{C:{c:\`\`\`}b{c:\`\`\`}}}
+`)
+
+  // A link without a destination refers to a label, which may be
+  // defined anywhere, so it is parsed as one whose label is defined. A
+  // label holds no unescaped bracket and isn't blank or longer than
+  // 999 characters, so no definition makes these links.
+  test("Doesn't parse a shortcut link whose text holds a bracket", `
+{P:[{Im:{L:![}g{L:]}}]}
+`)
+
+  test("Doesn't parse a shortcut link whose text holds a bracket in code", `
+{P:[a {C:{c:\`}[{c:\`}} b]}
+`)
+
+  test("Doesn't parse a collapsed link with blank text", `
+{P:[ ][]}
+`)
+
+  test("Doesn't parse a full reference link with a blank label", `
+{P:[a][ ]}
+`)
+
+  test("Parses a full reference link whose text holds brackets", `
+{P:{Ln:{L:[}{Im:{L:![}g{L:]}}{L:]}{LL:[b]}}}
+`)
+
+  it("Doesn't parse a shortcut link with a label over 999 characters", () => {
+    for (let [length, links] of [[999, 1], [1000, 0]]) {
+      let doc = "[" + "a".repeat(length) + "]", found = 0
+      parser.parse(doc).iterate({enter: node => { if (node.name == "Link") found++ }})
+      if (found != links) throw new Error(`${found} links in a label of ${length} characters`)
+    }
+  })
+
+  test("Doesn't parse a definition whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}o{L:]}}:(}
+`)
+
+  test("Doesn't parse an inline link whose destination opens a parenthesis it doesn't close", `
+{P:{Ln:{L:[}a{L:]}}(b(c )}
+`)
+
+  test("Parses a destination whose parentheses are balanced or escaped", `
+{P:{Ln:{L:[}a{L:]}{L:(}{URL:b(c)\\(}{L:)}}}
+`)
+
+  test("Parses a definition title that starts on a later line and spans lines", `
+{LR:{LL:[x]}{L::} {URL:/u}
+{LT:'b
+c'}}
+`)
+
+  test("Ends a definition before a title on later lines that junk follows", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c' d}
+`)
+
+  test("Ends a definition before an unclosed title on later lines", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:'b
+c}
+
+{P:d}
+`)
+
+  test("Underlines the rest of a paragraph after a definition whose title doesn't close", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{SH1:'b
+{h:===}}
+`)
+
+  test("Parses a definition title on later lines in a quote", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}
+{q:>} {LT:'b
+{q:>} c'}}}
+`)
+
+  test("Ends a definition in a quote before a title on later lines that doesn't close", `
+{Q:{q:>} {LR:{LL:[x]}{L::} {URL:/u}}
+{q:>} {P:'b
+{q:>} c}}
+`)
+
+  test("Doesn't parse a parenthesized definition title holding an unescaped parenthesis", `
+{LR:{LL:[x]}{L::} {URL:/u}}
+{P:(()}
+`)
+
+  test("Doesn't parse an inline link whose parenthesized title holds an unescaped parenthesis", `
+{P:{Ln:{L:[}a{L:]}}(/u (b(c))}
+`)
+
   it("Doesn't get confused by tabs indenting a list item", () => {
     let doc = ` - a\n\t\tb`
     if (parser.parse(doc).length > doc.length) throw new RangeError("Wrong tree length")
@@ -3609,4 +3824,55 @@ _bar_
 {Q:{q:>} {SH2:Title
 {q:>} more
 {q:>} {h:---}}}`)
+
+  // A container's line holding only space is blank, whatever its indentation.
+  for (let doc of [">\t  ", ">      ", "- >\t  ", "-      ", "1.      "]) it(`starts no code block on the blank line ${JSON.stringify(doc)}`, () => {
+    let tree = parser.parse(doc).toString()
+    if (/CodeBlock/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
+
+  // A list item whose marker is followed only by space starts with a blank
+  // line, so a blank line after it ends the item.
+  for (let doc of ["-  \n\n  foo", "-      \n\n  foo", "1.   \n\n   foo", "* \t \n\n  foo"]) it(`ends the empty item ${JSON.stringify(doc)} at a blank line`, () => {
+    let tree = parser.parse(doc).toString()
+    if (!/^Document\((Bullet|Ordered)List\(ListItem\(ListMark\)\),Paragraph\)$/.test(tree)) throw new Error("Unexpected tree: " + tree)
+  })
+
+  // A list may not start empty, or ordered past 1, on a line that would
+  // continue a paragraph. A sibling item leaves the previous item behind,
+  // so it may be either.
+  for (let [doc, want] of [
+    ["- x\n  *", "Document(BulletList(ListItem(ListMark,Paragraph)))"],
+    ["1. x\n   1.", "Document(OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["1. x\n   2) y", "Document(OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["- a\n1.", "Document(BulletList(ListItem(ListMark,Paragraph)),OrderedList(ListItem(ListMark)))"],
+    ["1. a\n*", "Document(OrderedList(ListItem(ListMark,Paragraph)),BulletList(ListItem(ListMark)))"],
+    ["- a\n-", "Document(BulletList(ListItem(ListMark,Paragraph),ListItem(ListMark)))"],
+    ["1. a\n2.", "Document(OrderedList(ListItem(ListMark,Paragraph),ListItem(ListMark)))"],
+    ["- a\n  - b\n  -", "Document(BulletList(ListItem(ListMark,Paragraph,BulletList(ListItem(ListMark,Paragraph),ListItem(ListMark)))))"],
+    ["a\n-", "Document(SetextHeading2(HeaderMark))"],
+    ["a\n2. b", "Document(Paragraph)"],
+  ]) it(`starts a list after a paragraph only where CommonMark allows in ${JSON.stringify(doc)}`, () => {
+    let tree = parser.parse(doc).toString()
+    if (tree != want) throw new Error("Unexpected tree: " + tree)
+  })
+
+  // Each line of an indented code block needs four columns past its own
+  // containers' indentation, which can differ from the first line's.
+  test("Ends indented code by each line's own quote indentation", `
+{Q:{q:>}     {CB:{cT:code}}
+   {q:>}   {P:x}}`)
+
+  test("Ends indented code by each line's own quote indentation after a tab", `
+{Q:{q:>}		{CB:{cT:code}}
+  {q:>}   {P:x}}`)
+
+  // A `>` indented four or more columns is no quote marker.
+  test("Doesn't continue a quote at a marker indented four columns", `
+{Q:{q:>} {P:a
+    > b}}`)
+
+  test("Doesn't continue quoted code at a marker indented four columns", `
+{Q:{q:>}     {CB:{cT:foo}}}
+    {CB:{cT:> bar}}`)
 })

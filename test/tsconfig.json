@@ -5,8 +5,11 @@
     "noUnusedLocals": true,
     "strict": true,
     "target": "es6",
+    "module": "es2020",
     "newLine": "lf",
-    "moduleResolution": "node"
+    "moduleResolution": "node",
+    "types": ["mocha", "node"],
+    "noEmit": true
   },
   "include": ["*.ts"]
 }

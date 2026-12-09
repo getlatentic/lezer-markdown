@@ -6,11 +6,59 @@ Based on @lezer/markdown 1.8.3.
 
 Reuse a block from a tree fragment only after a line break that both documents share. An edit at the start of the document, or a line break inserted inside a list item, could keep an indented code block that a fresh parse does not produce.
 
+Parse ranges with gaps correctly. A fresh parse crashed when a range ended at a line break, since the line continues in the next range, or when an empty node ended the last range. Incremental parses crashed or misplaced nodes after reuse before a gap, gave a block the wrong end after a reused child crossing a gap, counted lines inside gaps when deciding what to reuse, and reused the line after a gap without the line break before it. After reuse, a line that crosses a gap resumed from the wrong position, and the look at the next line ignored the ranges. A line starting a range after an empty range was taken to follow a line break inside the gap, so an edit that put a line break before it could keep a block a fresh parse does not produce. An empty node at the end of a range moved past the gap after it, stretching its parent across the gap. When the last range was empty, the tree ended at the end of the last text, so its fragment ended before an edit in that range, the edit never cut it, and an incremental parse reused a block whose next line had changed. The tree now ends at the last range's end.
+
+End a stopped parse's open blocks at the last line it processed. Reading the next line could extend a quote over that line, so the stopped tree claimed text it never parsed.
+
+Treat a closed fragment that ends before the new parse ends as open. It ended where the last parse stopped reading, so a block at its end may continue past it. Markdown nested in a fenced block through `parseCode` hit this when the fence's range grew: adding a backtick to an opening fence kept the old split into blocks inside it.
+
+A tab after a quote's `>` fills the marker's one column of space and leaves the rest of its width as indentation of the quote's content, both when the line opens the quote and when it continues one. 1.8.3 gave the opening line the whole tab as indentation and dropped the rest of the tab on a continuing line, so the two disagreed and incremental parsing could keep a code block where a fresh parse gave a paragraph. The fork follows CommonMark: `>\t  foo` holds a code block and `>\t foo` a paragraph.
+
+A line holding only space after a container's markup is blank, so it starts no code block, however far a tab or spaces indent it. 1.8.3 gave `>      ` or `-      ` an empty code block.
+
+A list item whose marker is followed only by space starts empty, however many spaces follow, so a blank line after it ends the item. 1.8.3 treated `-  ` as an item with content, and `-  \n\n  foo` put `foo` inside it.
+
+A `>` indented four or more columns past its container's content continues no quote. 1.8.3 read it as a quote marker, so `> a` followed by `    > b` put a quote mark inside the paragraph.
+
+Each line of an indented code block needs four columns past its own containers' indentation. 1.8.3 measured every line against the first one, whose quote marker can sit at a different column, so `>     code` followed by `   >   x` kept `x` in the code.
+
+Parse ranges that overlap or come out of order as their union. The parser read the same text again forever, where 1.8.3 returned a tree.
+
+Read the lines after a link reference definition as the rest of the paragraph it was taken from, as CommonMark specifies. 1.8.3 started a block at the next line, so an indented line became a code block, a line in a quote left by its `>` ended the quote, and `2.`, an empty list item or a custom HTML tag started a block that can't interrupt a paragraph. A `---` line under definitions alone is still a thematic break. Incremental parsing neither resumes nor starts reuse at the rest of such a paragraph.
+
+A line that doesn't continue every open container can start an empty list item, an ordered list starting past 1, or an HTML block of the kind that can't interrupt a paragraph, as CommonMark specifies. 1.8.3 read such a line as lazy paragraph text. In return, a line inside a list item no longer starts those blocks just because a list is open: `- a` followed by an indented `-` underlines a heading, as CommonMark specifies.
+
+Stop reusing blocks only at a line break. A list item in a quote can end at the `>` of a following `> ` line, and resuming the parse there closed the quote.
+
+Keep a node an inline parser adds as a prebuilt tree (`cx.elt(tree, at)`). 1.8.3 dropped it from the paragraph and from any emphasis around it.
+
+### New features
+
+The `ItemsInLists` extension lets a line inside a list start an empty item of either kind, or an ordered item of any number inside an ordered list, under paragraph text, where CommonMark won't let it interrupt the paragraph. An editor that indents an empty item to start a sub-list produces `- one\n  - `, which CommonMark reads as a setext underline, or as text when setext headings are off; with the extension it stays an item, as it did in 1.8.3 for an item of the list's own kind.
+
 ### Performance
 
-Inline parsing takes linear time in the number of links, autolinks, inline HTML openers and unopened emphasis closers in a paragraph. Each of these cost quadratic time.
+Inline parsing takes linear time in the number of links, autolinks, unclosed link destinations and titles, inline HTML openers, code spans, unopened emphasis closers and emphasis markers that are only partly used in a paragraph. Each of these cost quadratic time, and code spans of distinct lengths cost n^1.5.
 
-Reuse blocks that end three lines above an edit. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
+A run of spaces takes linear time. The hard break check scanned the rest of the run from each space in it.
+
+A paragraph that starts like a link reference definition takes linear time in its lines. Each line rescanned the paragraph while a title opened on the URL's line stayed open, while a label stayed open, or after text following the URL or title that no later line could make valid.
+
+Containers take time in the characters they cover: those opened on one line, such as `> - > - …` or `- - - …`, and the markup a line inside deeply nested list items skips, with spaces or tabs. Each container counted columns from the start of the line, and each list marker checked the rest of its line for a thematic break.
+
+The GFM `Autolink` extension takes linear time in the number of trailing parentheses and entities after a URL, in the length of a domain, in the number of URLs ending in `;`, in the number of URL starts inside a domain rejected for an underscore, and in the number of URLs inside an open `[`, whatever follows them.
+
+A parse over many ranges takes time in the number of lines plus the number of ranges. Each line walked every range, and a line crossing many ranges searched to its end once per range.
+
+A key in a long list reuses the items around it in groups: ten times as many items cost about 1.4 times as many tree steps. Each item was reused on its own. This holds with parse ranges too: a node that crosses a gap keeps its children grouped and balanced, where it held them in one flat list.
+
+A key in a long top-level paragraph reparses only the text around it. The paragraph's inline tokens are kept in chunks that record how far their parse read; a fresh parse makes each chunk 2 KB or more, apart from the last, and usually under 4 KB. An edit tokenizes again the chunks whose reads it touched and those whose questions about the delimiters before them now get a different answer; the lines a fragment kept are taken without checking each for a block start. Emphasis is matched chunk by chunk over one stack of the delimiters still open, so the tree has the nodes 1.8.3 builds. A chunk is sealed when nothing later in tokenizing can reach its tokens, which are then kept as one part. Each sealed chunk keeps what its closers found below it and what they did. A key matches again every chunk it tokenizes again, every chunk that isn't sealed, each chunk sealed only now, and each sealed chunk whose closers would find something else; the other sealed chunks taken from the old tree replay what they did. A closer looks only at the openers it may take, so one that finds none costs a few steps however many are open. A chunk ends at a word boundary, where possible one with no emphasis or link left open. A sealed chunk whose closers never looked below it, and whose matching left nothing open, keeps the nodes it matched in place of its tokens, and the tree shares them. In a 1 MB paragraph with a link, emphasis and code on every line, as in `pnpm bench`, a key took 1.4 s and takes 0.6 to 0.7 ms; in plain words it took about 80 ms and takes 0.3 to 0.4 ms. The inline steps for a key stay about the same from 100 KB to 4 MB. Emphasis left open costs a key a few steps per chunk: with one stray `*` before 1 MB of text holding `a*b*c` on every line a key takes about 1 ms, and with a partly used `**` on every line about 0.5 ms (195 ms in 1.8.3). At 4 MB a key takes about 4 ms with the stray `*` and about 2.5 ms with the partly used `**`. A key parses the whole paragraph again when it ends in a setext underline, sits in a quote, or is wrapped in one link. While an extension's opener that emphasis matching doesn't close stays open, a key after it parses the paragraph again from the chunk that holds the opener to where the opener is closed, or to the end of the paragraph if it never is. A key also tokenizes again each chunk before it whose search for a closing delimiter found none and so read to the end of the paragraph, such as a backtick run with no closing run, an unclosed HTML comment or quoted attribute value, or a link title with no closing quote. An inline parser should not keep what it read in one call for a later one, such as text cached per context: chunks are reused by the reads each call records.
+
+A full parse tries at each character only the inline parsers that can match there. Every inline parser ran at every character of a paragraph; the parsers this package ships, GFM's included, now name the characters they can match at, and an inline parser from another package still runs at every character. The GFM autolink start is found with character checks where a regexp ran at every character not preceded by a word character, and a paragraph line whose first non-space character can't start a block skips the built-in block-start checks. With GFM, a full parse of `pnpm bench`'s 1 MB mixed document takes about 80 ms, where 1.8.3 takes 125 ms, and a full parse of about 930 KB of real READMEs takes 39 ms, where 1.8.3 takes 84 ms.
+
+A paragraph in a quote takes linear time in its quote marks. Inserting each mark shifted the inline nodes after it, and a node holding many marks was copied once for each.
+
+Reuse every block whose parse read no text an edit changed. Each block records how far past its end its parse read, in `NodeProp.lookAhead`, and a group of nodes records the furthest any of its children read. Since 1.8.2 only blocks before a blank line were reused, so a key in a tight list reparsed every item above it.
 
 ## 1.8.3 (2026-11-30)
 

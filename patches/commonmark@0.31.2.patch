@@ -1,0 +1,46 @@
+diff --git a/dist/commonmark.js b/dist/commonmark.js
+index 80f409c5b46bec8acdea216940bafa3bd432cd4c..240cdfc56f3976df18fb4752334f121168b0ce1e 100644
+--- a/dist/commonmark.js
++++ b/dist/commonmark.js
+@@ -7680,7 +7680,8 @@
+ 
+     var reInitialSpace = /^ */;
+ 
+-    var reSpaceAtEndOfLine = /^ *(?:\n|$)/;
++    // The specification allows spaces or tabs after a link reference definition.
++    var reSpaceAtEndOfLine = /^[ \t]*(?:\n|$)/;
+ 
+     var reLinkLabel = /^\[(?:[^\\\[\]]|\\.){0,1000}\]/s;
+ 
+@@ -8516,7 +8517,7 @@
+         }
+ 
+         if (!refmap[normlabel]) {
+-            refmap[normlabel] = { destination: dest, title: title === null ? "" : title };
++            refmap[normlabel] = { destination: dest, title: title == null ? "" : title };
+         }
+         return this.pos - startpos;
+     };
+diff --git a/lib/inlines.js b/lib/inlines.js
+index 1ecf8eefdfadde521707e579babf8bf06f21c0da..5634e0cfe00fef4e3abaac4541d3dbc96d036241 100644
+--- a/lib/inlines.js
++++ b/lib/inlines.js
+@@ -82,7 +82,8 @@ var reFinalSpace = / *$/;
+ 
+ var reInitialSpace = /^ */;
+ 
+-var reSpaceAtEndOfLine = /^ *(?:\n|$)/;
++// The specification allows spaces or tabs after a link reference definition.
++var reSpaceAtEndOfLine = /^[ \t]*(?:\n|$)/;
+ 
+ var reLinkLabel = /^\[(?:[^\\\[\]]|\\.){0,1000}\]/s;
+ 
+@@ -918,7 +919,7 @@ var parseReference = function(s, refmap) {
+     }
+ 
+     if (!refmap[normlabel]) {
+-        refmap[normlabel] = { destination: dest, title: title === null ? "" : title };
++        refmap[normlabel] = { destination: dest, title: title == null ? "" : title };
+     }
+     return this.pos - startpos;
+ };
