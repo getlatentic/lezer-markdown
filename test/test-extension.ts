@@ -569,6 +569,26 @@ foo}
   test("Autolink (bare path slash)", `
 {P:{URL:www.a.co/}}`)
 
+  test("Autolink (prefixes are case-sensitive)", `
+{P:Www.x.com}`)
+
+  test("Autolink (www. before an @)", `
+{P:www.@b.com}`)
+
+  test("Autolink (xmpp resource)", `
+{P:{URL:xmpp:a@b.co/res}}`)
+
+  // An email address holds at most 100 characters before its `@`.
+  it("Autolink (email addresses of 100 and 101 characters)", () => {
+    let urls = (doc: string) => {
+      let found: string[] = []
+      parser.parse(doc).iterate({enter: node => { if (node.name == "URL") found.push(doc.slice(node.from, node.to)) }})
+      return found
+    }
+    ist(urls("a".repeat(100) + "@b.com").join(), "a".repeat(100) + "@b.com")
+    ist(urls("a".repeat(101) + "@b.com").join(), "")
+  })
+
   // A backslash escapes no space, so a cell's trailing space after one
   // isn't cell text.
   it("Tables (space after a backslash ending a cell)", () => {
