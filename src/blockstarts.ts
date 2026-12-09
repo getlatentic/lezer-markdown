@@ -129,6 +129,13 @@ const builtinStarts: readonly ((cx: BlockContext, line: Line, interrupting: bool
   (cx, line, interrupting) => isHTMLBlock(line, cx, interrupting) >= 0
 ]
 
+// Whether a line starting with `ch` may start a built-in block. Each
+// test in `builtinStarts` fails at any other first character.
+function mayStartBlock(ch: number) {
+  return ch == 35 || ch == 62 || ch == 60 || ch == 96 || ch == 126 /* '#><`~' */ ||
+    ch == 45 || ch == 43 || ch == 42 || ch == 95 /* '-+*_' */ || ch >= 48 && ch <= 57 /* '0-9' */
+}
+
 /// @internal
 /// Whether a line starts a built-in block, either where no paragraph
 /// is open to continue it or, when `interrupting` is true, in place of
@@ -137,6 +144,7 @@ const builtinStarts: readonly ((cx: BlockContext, line: Line, interrupting: bool
 /// definitions don't count, since only a paragraph holds those.
 export function startsBlock(cx: BlockContext, line: Line, interrupting = false) {
   if (line.codeIndented) return !interrupting
+  if (!mayStartBlock(line.next)) return false
   for (let starts of builtinStarts) if (starts(cx, line, interrupting)) return true
   return false
 }

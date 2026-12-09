@@ -8,6 +8,7 @@ import type {BlockResult, LeafBlockParser, MarkdownConfig, MarkdownExtension, No
 import {none} from "./elements"
 import {FrameStack} from "./emphasis"
 import {InlineContext} from "./inlinecontext"
+import {InlineDispatch} from "./inlinedispatch"
 import {DefaultLeafBlocks, type LeafBlock} from "./leafblocks"
 import type {Line} from "./line"
 import {type MatchMemo, matchChunk} from "./matchmemo"
@@ -65,7 +66,12 @@ export class MarkdownParser extends Parser {
     for (let t of nodeSet.types) this.nodeTypes[t.name] = t.id
     this.linesLocal = endLeafBlock.every(f => lineLocalEnds.has(f))
     this.setextHeadings = leafBlockParsers.indexOf(DefaultLeafBlocks.SetextHeading) > -1
+    this.inlineDispatch = new InlineDispatch(inlineParsers)
   }
+
+  /// @internal
+  /// The inline parsers to try at each character.
+  private readonly inlineDispatch: InlineDispatch
 
   /// @internal
   /// Whether every end-of-leaf check is line-local.
@@ -192,7 +198,7 @@ export class MarkdownParser extends Parser {
   // starts.
   private inlineStep(cx: InlineContext, pos: number) {
     let next = cx.char(pos)
-    for (let token of this.inlineParsers) if (token) {
+    for (let token of this.inlineDispatch.at(next)) {
       let result = token(cx, next, pos)
       if (result >= 0) return result
     }

@@ -569,6 +569,26 @@ foo}
   test("Autolink (bare path slash)", `
 {P:{URL:www.a.co/}}`)
 
+  test("Autolink (prefixes are case-sensitive)", `
+{P:Www.x.com}`)
+
+  test("Autolink (www. before an @)", `
+{P:www.@b.com}`)
+
+  test("Autolink (xmpp resource)", `
+{P:{URL:xmpp:a@b.co/res}}`)
+
+  // An email address holds at most 100 characters before its `@`.
+  it("Autolink (email addresses of 100 and 101 characters)", () => {
+    let urls = (doc: string) => {
+      let found: string[] = []
+      parser.parse(doc).iterate({enter: node => { if (node.name == "URL") found.push(doc.slice(node.from, node.to)) }})
+      return found
+    }
+    ist(urls("a".repeat(100) + "@b.com").join(), "a".repeat(100) + "@b.com")
+    ist(urls("a".repeat(101) + "@b.com").join(), "")
+  })
+
   // A backslash escapes no space, so a cell's trailing space after one
   // isn't cell text.
   it("Tables (space after a backslash ending a cell)", () => {
@@ -585,6 +605,31 @@ foo}
     ist(names.join(), "Table,Paragraph")
     let cell = tree.topNode.firstChild!.getChild("TableHeader")!.getChild("TableCell")!
     ist(doc.slice(cell.from, cell.to), "a")
+  })
+})
+
+// The parser tries an inline parser only at the characters it can match
+// at. One an extension defines may match at any character, in its place.
+describe("Inline parser order", () => {
+  function names(p: typeof parser, doc: string) {
+    let found: string[] = []
+    p.parse(doc).iterate({enter: node => { if (node.from < node.to && node.name != "Document" && node.name != "Paragraph") found.push(node.name) }})
+    return found.join()
+  }
+
+  it("tries a parser that replaces a built-in at any character", () => {
+    let p = cmParser.configure({parseInline: [{name: "Escape", parse(cx, next, pos) {
+      return next == 63 /* '?' */ ? cx.addElement(cx.elt("Escape", pos, pos + 1)) : -1
+    }}]})
+    ist(names(p, "a?b"), "Escape")
+    ist(names(p, "a\\*b"), "")
+  })
+
+  it("tries an extension's parser before the built-ins after it", () => {
+    let p = cmParser.configure({defineNodes: ["Star"], parseInline: [{name: "Star", before: "Emphasis", parse(cx, next, pos) {
+      return next == 42 /* '*' */ ? cx.addElement(cx.elt("Star", pos, pos + 1)) : -1
+    }}]})
+    ist(names(p, "*a*"), "Star,Star")
   })
 })
 
