@@ -1,5 +1,11 @@
-export {parser, MarkdownParser, MarkdownConfig, MarkdownExtension,
-        NodeSpec, InlineParser, BlockParser, LeafBlockParser,
-        Line, Element, LeafBlock, DelimiterType, BlockContext, InlineContext} from "./markdown"
+export {parser} from "./markdown"
+export {MarkdownParser} from "./parser"
+export type {MarkdownConfig, MarkdownExtension, NodeSpec, InlineParser, BlockParser, LeafBlockParser} from "./config"
+export {Line} from "./line"
+export {LeafBlock} from "./leafblocks"
+export {BlockContext} from "./blockcontext"
+export {InlineContext} from "./inlinecontext"
+export {Element, type DelimiterType} from "./elements"
 export {parseCode} from "./nest"
 export {Table, TaskList, Strikethrough, Autolink, GFM, Subscript, Superscript, Emoji} from "./extension"
+export {ItemsInLists} from "./itemsinlists"

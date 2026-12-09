@@ -1,5 +1,13 @@
-import {InlineContext, BlockContext, MarkdownConfig,
-        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd} from "./markdown"
+import {lineLocalEnd, restartsLeaf} from "./blocks"
+import {continuesAllBlocks, startsBlock} from "./blockstarts"
+import type {BlockContext} from "./blockcontext"
+import type {LeafBlockParser, MarkdownConfig} from "./config"
+import type {Element} from "./elements"
+import {Punctuation} from "./inline"
+import type {InlineContext} from "./inlinecontext"
+import {triggeredBy} from "./inlinedispatch"
+import {type LeafBlock, underlinesLeaf} from "./leafblocks"
+import {type Line, space} from "./line"
 import {tags as t} from "@lezer/highlight"
 
 const StrikethroughDelim = {resolve: "Strikethrough", mark: "StrikethroughMark"}
@@ -17,7 +25,7 @@ export const Strikethrough: MarkdownConfig = {
   }],
   parseInline: [{
     name: "Strikethrough",
-    parse(cx, next, pos) {
+    parse: triggeredBy("~", (cx, next, pos) => {
       if (next != 126 /* '~' */ || cx.char(pos + 1) != 126 || cx.char(pos + 2) == 126) return -1
       let before = cx.slice(pos - 1, pos), after = cx.slice(pos + 2, pos + 3)
       let sBefore = /\s|^$/.test(before), sAfter = /\s|^$/.test(after)
@@ -25,7 +33,7 @@ export const Strikethrough: MarkdownConfig = {
       return cx.addDelimiter(StrikethroughDelim, pos, pos + 2,
                              !sAfter && (!pAfter || sBefore || pBefore),
                              !sBefore && (!pBefore || sAfter || pAfter))
-    },
+    }),
     after: "Emphasis"
   }]
 }
@@ -33,7 +41,7 @@ export const Strikethrough: MarkdownConfig = {
 // Parse a line as a table row and return the row count. When `elts`
 // is given, push syntax elements for the content onto it.
 function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], offset = 0) {
-  let count = 0, first = true, cellStart = -1, cellEnd = -1, esc = false
+  let count = 0, first = true, cellStart = -1, cellEnd = -1
   let parseCell = () => {
     elts!.push(cx.elt("TableCell", offset + cellStart, offset + cellEnd,
                      cx.parser.parseInline(line.slice(cellStart, cellEnd), offset + cellStart)))
@@ -41,7 +49,9 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
 
   for (let i = startI; i < line.length; i++) {
     let next = line.charCodeAt(i)
-    if (next == 124 /* '|' */ && !esc) {
+    // GitHub's parser escapes a pipe after any backslash, even one that is
+    // itself escaped.
+    if (next == 124 /* '|' */ && line.charCodeAt(i - 1) != 92 /* '\\' */) {
       if (!first || cellStart > -1) count++
       first = false
       if (elts) {
@@ -49,11 +59,10 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
         elts.push(cx.elt("TableDelimiter", i + offset, i + offset + 1))
       }
       cellStart = cellEnd = -1
-    } else if (esc || next != 32 && next != 9) {
+    } else if (!space(next)) {
       if (cellStart < 0) cellStart = i
       cellEnd = i + 1
     }
-    esc = !esc && next == 92
   }
   if (cellStart > -1) {
     count++
@@ -62,46 +71,98 @@ function parseRow(cx: BlockContext, line: string, startI = 0, elts?: Element[], 
   return count
 }
 
-function hasPipe(str: string, start: number) {
-  for (let i = start; i < str.length; i++) {
-    let next = str.charCodeAt(i)
-    if (next == 124 /* '|' */) return true
-    if (next == 92 /* '\\' */) i++
-  }
-  return false
+// A delimiter row with only a leading pipe, or none, has one column. A
+// colon tells one without pipes from a heading underline or a thematic
+// break.
+const delimiterLine = /^\|?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$|^\|\s*:?-+:?\s*$|^(:-+:?|-+:)\s*$/
+
+// Whether a line's content, after its container markup, is a
+// delimiter row.
+function isDelimiterRow(content: string) {
+  let first = content.charCodeAt(0)
+  return (first == 45 || first == 58 || first == 124 /* '-:|' */) && delimiterLine.test(content)
 }
 
-const delimiterLine = /^(?:\s*>)*(?:\s*\|)?(\s*:?-+:?\s*\|)+(\s*:?-+:?\s*)?$/
+// Whether a line can be a delimiter row, as a check on its raw text
+// that is cheaper than reading the line through its blocks.
+const delimiterShaped = /^[\s>]*[-:|][-:|\s]*$/
+
+// Whether a line that continues every block it is in is a delimiter
+// row.
+function isDelimiterLine(line: Line) {
+  return !line.codeIndented && isDelimiterRow(line.text.slice(line.pos))
+}
+
+// The cells of a header line. On a lazy line, GitHub's parser keeps the
+// indentation, and indentation before a leading pipe is a cell. A line's
+// depth leaves out the blocks it opens, so a line is lazy only when the
+// first block it doesn't continue started before it.
+function headerCells(cx: BlockContext, line: Line) {
+  let lazy = line.depth < cx.depth && cx.stack[line.depth].from < cx.lineStart
+  let cells = parseRow(cx, line.text, line.pos)
+  return lazy && line.pos > line.basePos && line.next == 124 /* '|' */ ? cells + 1 : cells
+}
 
 class TableParser implements LeafBlockParser {
   // Null means we haven't seen the second line yet, false means this
   // isn't a table, and an array means this is a table and we've
   // parsed the given rows so far.
   rows: false | null | Element[] = null
+  // Whether a delimiter row that made no table was read after the
+  // paragraph's first line. No table starts in the paragraph after
+  // that one, as in GitHub's parser. The part of the paragraph before
+  // a link reference definition counts.
+  blocked: boolean
+
+  // The header's cells, when the leaf starts on the current line, which
+  // is its header line.
+  constructor(previous: LeafBlock | null, readonly headerCells: number | null) {
+    let before = previous?.parsers.find(p => p instanceof TableParser) as TableParser | undefined
+    this.blocked = !!before?.blocked
+  }
 
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
+    // A lazy continuation line is paragraph text, which can't be part
+    // of a table.
+    let lazy = !continuesAllBlocks(cx, line)
     if (this.rows == null) { // Second line
       this.rows = false
-      let lineText
-      if ((line.next == 45 || line.next == 58 || line.next == 124 /* '-:|' */) &&
-          delimiterLine.test(lineText = line.text.slice(line.pos))) {
+      if (!lazy && !this.blocked && isDelimiterLine(line)) {
         let firstRow: Element[] = [], firstCount = parseRow(cx, leaf.content, 0, firstRow, leaf.start)
-        if (firstCount == parseRow(cx, lineText, 0))
+        if ((this.headerCells ?? firstCount) == parseRow(cx, line.text, line.pos)) {
           this.rows = [cx.elt("TableHeader", leaf.start, leaf.start + leaf.content.length, firstRow),
                        cx.elt("TableDelimiter", cx.lineStart + line.pos, cx.lineStart + line.text.length)]
+          // The leaf is a table now, so a line such as `===` is a row,
+          // not a heading underline.
+          leaf.parsers = [this]
+          return false
+        }
+        this.blocked = true
       }
     } else if (this.rows) { // Line after the second
+      // The table ends before a lazy line, which is read on its own,
+      // before any block, even one that can't interrupt a paragraph,
+      // and before a line with no cells.
+      if (lazy || startsBlock(cx, line)) return this.finish(cx, leaf)
       let content: Element[] = []
-      parseRow(cx, line.text, line.pos, content, cx.lineStart)
+      if (!parseRow(cx, line.text, line.pos, content, cx.lineStart)) return this.finish(cx, leaf)
       this.rows.push(cx.elt("TableRow", cx.lineStart + line.pos, cx.lineStart + line.text.length, content))
+    } else if (!this.blocked && !lazy && isDelimiterLine(line)) {
+      this.blocked = true
     }
     return false
   }
 
-  // Once the second line showed this isn't a table, the parser does
-  // nothing, but its presence turns off the check for a table starting
-  // inside the paragraph.
-  settledKey() { return this.rows === false ? "t" : null }
+  // Once the second line showed this isn't a table, the parser only
+  // looks for a delimiter row that blocks later tables.
+  settledKey() { return this.rows !== false ? null : this.blocked ? "b" : "t" }
+
+  // Whether the leaf is a table, or no table starts in it at or after
+  // the current line: one before blocked it, or the current line is a
+  // delimiter row that makes the leaf a table or blocks it.
+  holds(cx: BlockContext, line: Line) {
+    return this.rows ? true : this.blocked || continuesAllBlocks(cx, line) && isDelimiterLine(line)
+  }
 
   finish(cx: BlockContext, leaf: LeafBlock) {
     if (!this.rows) return false
@@ -129,13 +190,20 @@ export const Table: MarkdownConfig = {
   ],
   parseBlock: [{
     name: "Table",
-    leaf(_, leaf) { return hasPipe(leaf.content, 0) ? new TableParser : null },
-    endLeaf: lineLocalEnd((cx: BlockContext, line: Line, leaf: LeafBlock) => {
-      if (leaf.parsers.some(p => p instanceof TableParser) || !hasPipe(line.text, line.basePos)) return false
-      let next = cx.peekLine()
-      return delimiterLine.test(next) && parseRow(cx, line.text, line.basePos) == parseRow(cx, next, line.basePos)
-    }),
-    before: "SetextHeading"
+    leaf(cx, leaf) {
+      return new TableParser(leaf.previous, leaf.start >= cx.lineStart ? headerCells(cx, cx.line) : null)
+    },
+    // A line of a paragraph followed by a delimiter row in the same
+    // blocks is the header of a table that ends the paragraph, as
+    // paragraph text, even where it would otherwise start a block.
+    endLeaf: lineLocalEnd(restartsLeaf((cx: BlockContext, line: Line, leaf: LeafBlock) => {
+      if (leaf.parsers.some(p => p instanceof TableParser && p.holds(cx, line)) ||
+          !delimiterShaped.test(cx.peekLine()) || underlinesLeaf(cx, line, leaf)) return false
+      let next = cx.peekContinuedLine()
+      return !!next && isDelimiterLine(next) && !startsBlock(cx, next, true) &&
+        headerCells(cx, line) == parseRow(cx, next.text, next.pos)
+    })),
+    before: "LinkReference"
   }]
 }
 
@@ -169,7 +237,6 @@ export const TaskList: MarkdownConfig = {
   }]
 }
 
-const autolinkRE = /(www\.)|(https?:\/\/)|([\w.+-]{1,100}@)|(mailto:|xmpp:)/gy
 const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?/y
 const urlPathStop = /[\s<]/g
 const spaceRE = /\s/g
@@ -275,19 +342,41 @@ function autolinkEmailEnd(text: string, from: number) {
   return last == "_" || last == "-" ? -1 : from + m[0].length - (last == "." ? 1 : 0)
 }
 
-// The end of what a failed `autolinkRE` match at `pos` read: a fixed
-// prefix of up to eight characters, or a run of up to 100 address
-// characters and the character after it.
-function autolinkFailRead(text: string, pos: number) {
+// The length of the URL prefix (`www.`, `http://` or `https://`) at
+// `pos`, where the text holds `next`, or 0.
+function urlPrefix(text: string, pos: number, next: number) {
+  if (next == 119 /* 'w' */) return text.startsWith("www.", pos) ? 4 : 0
+  if (next == 104 /* 'h' */) return text.startsWith("http://", pos) ? 7 : text.startsWith("https://", pos) ? 8 : 0
+  return 0
+}
+
+// The length of the address scheme (`mailto:` or `xmpp:`) at `pos`,
+// where the text holds `next`, or 0.
+function addressScheme(text: string, pos: number, next: number) {
+  if (next == 109 /* 'm' */) return text.startsWith("mailto:", pos) ? 7 : 0
+  if (next == 120 /* 'x' */) return text.startsWith("xmpp:", pos) ? 5 : 0
+  return 0
+}
+
+// The end of the run of up to 100 address characters at `pos`. An
+// email address starts at `pos` when an `@` ends that run.
+function addressRunEnd(text: string, pos: number) {
   let end = pos, max = Math.min(text.length, pos + 100)
   while (end < max && isAddressChar(text.charCodeAt(end))) end++
-  return Math.max(end + 1, pos + 8)
+  return end
 }
+
+// Whether `ch` matches `\w`.
+function isWordChar(ch: number) {
+  return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 || ch == 95
+}
+
+// The characters `[\w.+-]` matches.
+const addressChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-"
 
 // Whether `ch` matches `[\w.+-]`.
 function isAddressChar(ch: number) {
-  return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 ||
-    ch == 95 || ch == 46 || ch == 43 || ch == 45
+  return isWordChar(ch) || ch == 46 || ch == 43 || ch == 45
 }
 
 /// Extension that implements autolinking for
@@ -296,37 +385,43 @@ function isAddressChar(ch: number) {
 export const Autolink: MarkdownConfig = {
   parseInline: [{
     name: "Autolink",
-    parse(cx, next, absPos) {
+    parse: triggeredBy(addressChars, (cx, next, absPos) => {
+      // Every link starts with an address character after a character
+      // that is not a word character.
       let pos = absPos - cx.rawOffset, text = cx.rawText
+      if (!isAddressChar(next)) return -1
       cx.markRead(absPos - 1, absPos)
-      if (pos && /\w/.test(text[pos - 1])) return -1
-      autolinkRE.lastIndex = pos
-      let m = autolinkRE.exec(text), end = -1
-      if (!m) {
-        cx.markRead(absPos, autolinkFailRead(text, pos) + cx.rawOffset)
+      if (pos && isWordChar(text.charCodeAt(pos - 1))) return -1
+      let url = urlPrefix(text, pos, next), runEnd = url ? pos : addressRunEnd(text, pos)
+      let email = !url && text.charCodeAt(runEnd) == 64 /* '@' */
+      let scheme = url || email ? 0 : addressScheme(text, pos, next), end = -1
+      if (!url && !email && !scheme) {
+        // That read the run of address characters, the character after
+        // it, and the length of the longest prefix.
+        cx.markRead(absPos, Math.max(runEnd + 1, pos + 8) + cx.rawOffset)
         return -1
       }
-      // No pattern here matches whitespace, so apart from the closing
-      // bracket search, which records its own reads, a match reads from
+      // No prefix or address holds whitespace, so apart from the closing
+      // bracket search, which records its own reads, a link reads from
       // `pos` to the first whitespace after it.
       cx.firstMatchFrom(spaceRE, pos)
-      if (m[1] || m[2]) { // www., http://
-        let from = pos + m[0].length, raw = urlRawEnd(cx, from)
+      if (url) {
+        let from = pos + url, raw = urlRawEnd(cx, from)
         if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(text, from, raw)
-      } else if (m[3]) { // email address
+      } else if (email) {
         end = autolinkEmailEnd(text, pos)
-      } else { // mailto:/xmpp:
-        end = autolinkEmailEnd(text, pos + m[0].length)
-        if (end > -1 && m[0] == "xmpp:") {
+      } else {
+        end = autolinkEmailEnd(text, pos + scheme)
+        if (end > -1 && next == 120 /* 'x' */) {
           xmppResourceRE.lastIndex = end
-          m = xmppResourceRE.exec(text)
+          let m = xmppResourceRE.exec(text)
           if (m) end = m.index + m[0].length
         }
       }
       if (end < 0) return -1
       cx.addElement(cx.elt("URL", absPos, end + cx.rawOffset))
       return end + cx.rawOffset
-    }
+    })
   }]
 }
 
@@ -362,7 +457,7 @@ export const Superscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Superscript",
-    parse: parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark")
+    parse: triggeredBy("^", parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark"))
   }]
 }
 
@@ -376,7 +471,7 @@ export const Subscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Subscript",
-    parse: parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark")
+    parse: triggeredBy("~", parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark"))
   }]
 }
 
@@ -386,7 +481,7 @@ export const Emoji: MarkdownConfig = {
   defineNodes: [{name: "Emoji", style: t.character}],
   parseInline: [{
     name: "Emoji",
-    parse(cx, next, pos) {
+    parse: triggeredBy(":", (cx, next, pos) => {
       if (next != 58 /* ':' */) return -1
       // The name runs over word characters, and the character after
       // them decides whether it is closed.
@@ -395,6 +490,6 @@ export const Emoji: MarkdownConfig = {
       cx.markRead(pos, end + cx.rawOffset + 1)
       if (end == from || text.charCodeAt(end) != 58 /* ':' */) return -1
       return cx.addElement(cx.elt("Emoji", pos, end + cx.rawOffset + 1))
-    }
+    })
   }]
 }
