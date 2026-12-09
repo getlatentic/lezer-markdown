@@ -1,7 +1,7 @@
-import {Element, InlineDelimiter, DelimiterType, Part} from "./elements"
-import {FrameStack, Matcher, MatchRecorder} from "./emphasis"
+import type {Element, InlineDelimiter, DelimiterType, Part} from "./elements"
+import {type FrameStack, Matcher, type MatchRecorder} from "./emphasis"
 import {Segment} from "./segment"
-import {Opened, mayTake, noBound} from "./openers"
+import {type Opened, mayTake, noBound} from "./openers"
 
 // A long paragraph is matched chunk by chunk over one stack of frames
 // (see `emphasis.ts`). What matching a chunk did depends on the frames

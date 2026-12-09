@@ -1,6 +1,13 @@
-import {InlineContext, BlockContext, MarkdownConfig,
-        LeafBlockParser, LeafBlock, Line, Element, space, Punctuation, lineLocalEnd, restartsLeaf, startsBlock,
-        underlinesLeaf} from "./markdown"
+import {lineLocalEnd, restartsLeaf} from "./blocks"
+import {continuesAllBlocks, startsBlock} from "./blockstarts"
+import type {BlockContext} from "./blockcontext"
+import type {LeafBlockParser, MarkdownConfig} from "./config"
+import type {Element} from "./elements"
+import {Punctuation} from "./inline"
+import type {InlineContext} from "./inlinecontext"
+import {triggeredBy} from "./inlinedispatch"
+import {type LeafBlock, underlinesLeaf} from "./leafblocks"
+import {type Line, space} from "./line"
 import {tags as t} from "@lezer/highlight"
 
 const StrikethroughDelim = {resolve: "Strikethrough", mark: "StrikethroughMark"}
@@ -18,7 +25,7 @@ export const Strikethrough: MarkdownConfig = {
   }],
   parseInline: [{
     name: "Strikethrough",
-    parse(cx, next, pos) {
+    parse: triggeredBy("~", (cx, next, pos) => {
       if (next != 126 /* '~' */ || cx.char(pos + 1) != 126 || cx.char(pos + 2) == 126) return -1
       let before = cx.slice(pos - 1, pos), after = cx.slice(pos + 2, pos + 3)
       let sBefore = /\s|^$/.test(before), sAfter = /\s|^$/.test(after)
@@ -26,7 +33,7 @@ export const Strikethrough: MarkdownConfig = {
       return cx.addDelimiter(StrikethroughDelim, pos, pos + 2,
                              !sAfter && (!pAfter || sBefore || pBefore),
                              !sBefore && (!pBefore || sAfter || pAfter))
-    },
+    }),
     after: "Emphasis"
   }]
 }
@@ -117,7 +124,7 @@ class TableParser implements LeafBlockParser {
   nextLine(cx: BlockContext, line: Line, leaf: LeafBlock) {
     // A lazy continuation line is paragraph text, which can't be part
     // of a table.
-    let lazy = line.depth < cx.depth
+    let lazy = !continuesAllBlocks(cx, line)
     if (this.rows == null) { // Second line
       this.rows = false
       if (!lazy && !this.blocked && isDelimiterLine(line)) {
@@ -154,7 +161,7 @@ class TableParser implements LeafBlockParser {
   // the current line: one before blocked it, or the current line is a
   // delimiter row that makes the leaf a table or blocks it.
   holds(cx: BlockContext, line: Line) {
-    return this.rows ? true : this.blocked || line.depth >= cx.depth && isDelimiterLine(line)
+    return this.rows ? true : this.blocked || continuesAllBlocks(cx, line) && isDelimiterLine(line)
   }
 
   finish(cx: BlockContext, leaf: LeafBlock) {
@@ -230,7 +237,6 @@ export const TaskList: MarkdownConfig = {
   }]
 }
 
-const autolinkRE = /(www\.)|(https?:\/\/)|([\w.+-]{1,100}@)|(mailto:|xmpp:)/gy
 const urlRE = /[\w-]+(\.[\w-]+)+(:\d+)?/y
 const urlPathStop = /[\s<]/g
 const spaceRE = /\s/g
@@ -336,19 +342,41 @@ function autolinkEmailEnd(text: string, from: number) {
   return last == "_" || last == "-" ? -1 : from + m[0].length - (last == "." ? 1 : 0)
 }
 
-// The end of what a failed `autolinkRE` match at `pos` read: a fixed
-// prefix of up to eight characters, or a run of up to 100 address
-// characters and the character after it.
-function autolinkFailRead(text: string, pos: number) {
+// The length of the URL prefix (`www.`, `http://` or `https://`) at
+// `pos`, where the text holds `next`, or 0.
+function urlPrefix(text: string, pos: number, next: number) {
+  if (next == 119 /* 'w' */) return text.startsWith("www.", pos) ? 4 : 0
+  if (next == 104 /* 'h' */) return text.startsWith("http://", pos) ? 7 : text.startsWith("https://", pos) ? 8 : 0
+  return 0
+}
+
+// The length of the address scheme (`mailto:` or `xmpp:`) at `pos`,
+// where the text holds `next`, or 0.
+function addressScheme(text: string, pos: number, next: number) {
+  if (next == 109 /* 'm' */) return text.startsWith("mailto:", pos) ? 7 : 0
+  if (next == 120 /* 'x' */) return text.startsWith("xmpp:", pos) ? 5 : 0
+  return 0
+}
+
+// The end of the run of up to 100 address characters at `pos`. An
+// email address starts at `pos` when an `@` ends that run.
+function addressRunEnd(text: string, pos: number) {
   let end = pos, max = Math.min(text.length, pos + 100)
   while (end < max && isAddressChar(text.charCodeAt(end))) end++
-  return Math.max(end + 1, pos + 8)
+  return end
 }
+
+// Whether `ch` matches `\w`.
+function isWordChar(ch: number) {
+  return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 || ch == 95
+}
+
+// The characters `[\w.+-]` matches.
+const addressChars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-"
 
 // Whether `ch` matches `[\w.+-]`.
 function isAddressChar(ch: number) {
-  return ch >= 97 && ch <= 122 || ch >= 65 && ch <= 90 || ch >= 48 && ch <= 57 ||
-    ch == 95 || ch == 46 || ch == 43 || ch == 45
+  return isWordChar(ch) || ch == 46 || ch == 43 || ch == 45
 }
 
 /// Extension that implements autolinking for
@@ -357,37 +385,43 @@ function isAddressChar(ch: number) {
 export const Autolink: MarkdownConfig = {
   parseInline: [{
     name: "Autolink",
-    parse(cx, next, absPos) {
+    parse: triggeredBy(addressChars, (cx, next, absPos) => {
+      // Every link starts with an address character after a character
+      // that is not a word character.
       let pos = absPos - cx.rawOffset, text = cx.rawText
+      if (!isAddressChar(next)) return -1
       cx.markRead(absPos - 1, absPos)
-      if (pos && /\w/.test(text[pos - 1])) return -1
-      autolinkRE.lastIndex = pos
-      let m = autolinkRE.exec(text), end = -1
-      if (!m) {
-        cx.markRead(absPos, autolinkFailRead(text, pos) + cx.rawOffset)
+      if (pos && isWordChar(text.charCodeAt(pos - 1))) return -1
+      let url = urlPrefix(text, pos, next), runEnd = url ? pos : addressRunEnd(text, pos)
+      let email = !url && text.charCodeAt(runEnd) == 64 /* '@' */
+      let scheme = url || email ? 0 : addressScheme(text, pos, next), end = -1
+      if (!url && !email && !scheme) {
+        // That read the run of address characters, the character after
+        // it, and the length of the longest prefix.
+        cx.markRead(absPos, Math.max(runEnd + 1, pos + 8) + cx.rawOffset)
         return -1
       }
-      // No pattern here matches whitespace, so apart from the closing
-      // bracket search, which records its own reads, a match reads from
+      // No prefix or address holds whitespace, so apart from the closing
+      // bracket search, which records its own reads, a link reads from
       // `pos` to the first whitespace after it.
       cx.firstMatchFrom(spaceRE, pos)
-      if (m[1] || m[2]) { // www., http://
-        let from = pos + m[0].length, raw = urlRawEnd(cx, from)
+      if (url) {
+        let from = pos + url, raw = urlRawEnd(cx, from)
         if (raw > -1) end = cx.hasOpenLink ? urlInLinkEnd(cx, pos, from, raw) : stripURLTail(text, from, raw)
-      } else if (m[3]) { // email address
+      } else if (email) {
         end = autolinkEmailEnd(text, pos)
-      } else { // mailto:/xmpp:
-        end = autolinkEmailEnd(text, pos + m[0].length)
-        if (end > -1 && m[0] == "xmpp:") {
+      } else {
+        end = autolinkEmailEnd(text, pos + scheme)
+        if (end > -1 && next == 120 /* 'x' */) {
           xmppResourceRE.lastIndex = end
-          m = xmppResourceRE.exec(text)
+          let m = xmppResourceRE.exec(text)
           if (m) end = m.index + m[0].length
         }
       }
       if (end < 0) return -1
       cx.addElement(cx.elt("URL", absPos, end + cx.rawOffset))
       return end + cx.rawOffset
-    }
+    })
   }]
 }
 
@@ -423,7 +457,7 @@ export const Superscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Superscript",
-    parse: parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark")
+    parse: triggeredBy("^", parseSubSuper(94 /* '^' */, "Superscript", "SuperscriptMark"))
   }]
 }
 
@@ -437,7 +471,7 @@ export const Subscript: MarkdownConfig = {
   ],
   parseInline: [{
     name: "Subscript",
-    parse: parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark")
+    parse: triggeredBy("~", parseSubSuper(126 /* '~' */, "Subscript", "SubscriptMark"))
   }]
 }
 
@@ -447,7 +481,7 @@ export const Emoji: MarkdownConfig = {
   defineNodes: [{name: "Emoji", style: t.character}],
   parseInline: [{
     name: "Emoji",
-    parse(cx, next, pos) {
+    parse: triggeredBy(":", (cx, next, pos) => {
       if (next != 58 /* ':' */) return -1
       // The name runs over word characters, and the character after
       // them decides whether it is closed.
@@ -456,6 +490,6 @@ export const Emoji: MarkdownConfig = {
       cx.markRead(pos, end + cx.rawOffset + 1)
       if (end == from || text.charCodeAt(end) != 58 /* ':' */) return -1
       return cx.addElement(cx.elt("Emoji", pos, end + cx.rawOffset + 1))
-    }
+    })
   }]
 }

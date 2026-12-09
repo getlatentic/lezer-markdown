@@ -11,7 +11,7 @@ import * as upstream from "upstream-markdown"
 // private fields, so one set built against the fork serves both.
 type Library = {InlineContext: typeof InlineContext}
 
-function delimiterExtensions(lib: Library): MarkdownConfig[] {
+export function delimiterExtensions(lib: Library): MarkdownConfig[] {
   const Brace = {}, Bar = {}
   const Hl = {resolve: "Hl", mark: "HlMark"}
   return [
@@ -72,7 +72,7 @@ function delimiterExtensions(lib: Library): MarkdownConfig[] {
 
 // `$` reads ahead to the next `$` in the whole text, `#` depends on its
 // distance from the section start, and `;` on its distance to the end.
-const readerExtensions: MarkdownConfig = {defineNodes: ["Math", "Parity", "Last"], parseInline: [
+export const readerExtensions: MarkdownConfig = {defineNodes: ["Math", "Parity", "Last"], parseInline: [
   {name: "Math", parse(cx, next, pos) {
     if (next != 36) return -1
     let close = cx.text.indexOf("$", pos + 1 - cx.offset)
