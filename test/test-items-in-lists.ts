@@ -30,12 +30,17 @@ describe("ItemsInLists", () => {
     ist(blocks(parser.configure([GFM, noSetext]), "- one\n  - "), "BulletList ListItem Paragraph")
   })
 
-  it("starts an ordered item of any number under text in an ordered list", () => {
-    both("1. one\n   5. two", "OrderedList ListItem Paragraph OrderedList ListItem Paragraph", "OrderedList ListItem Paragraph")
+  it("leaves an ordered item with text under paragraph text as text", () => {
+    ist(blocks(editor, "1. one\n   5. two"), "OrderedList ListItem Paragraph")
+    ist(blocks(editor, "- one\n  5. two"), "BulletList ListItem Paragraph")
   })
 
-  it("leaves a numbered item past 1 under text in a bullet list as text", () => {
-    ist(blocks(editor, "- one\n  5. two"), "BulletList ListItem Paragraph")
+  it("lets an ordered item starting at 1 interrupt, as CommonMark does", () => {
+    both("1. one\n   1. two", "OrderedList ListItem Paragraph OrderedList ListItem Paragraph", "OrderedList ListItem Paragraph OrderedList ListItem Paragraph")
+  })
+
+  it("starts an empty ordered item of any number under text in an ordered list", () => {
+    both("1. one\n   5. ", "OrderedList ListItem Paragraph OrderedList ListItem", "OrderedList ListItem Paragraph")
   })
 
   it("leaves text outside lists to CommonMark", () => {

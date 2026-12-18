@@ -147,7 +147,7 @@ describe("Lines of a long paragraph", () => {
       return n
     }
     let bullet = body.slice(0, middle) + "\n  - " + body.slice(middle) + "\n"
-    let ordered = body.slice(0, middle) + "\n   5. x" + body.slice(middle) + "\n"
+    let ordered = body.slice(0, middle) + "\n   5. " + body.slice(middle) + "\n"
     ist(lists(items, "- " + bullet), 2)
     ist(lists(plain, "- " + bullet), 1)
     ist(lists(items, "1. " + ordered), 2)

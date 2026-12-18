@@ -10,26 +10,24 @@ function inList(cx: BlockContext, type: Type) {
   return false
 }
 
-// Whether the line starts a list item that CommonMark won't let
-// interrupt the paragraph above it: an empty item inside any list, or
-// an ordered item inside an ordered list.
+// Whether the line starts an empty list item inside a list, which
+// CommonMark won't let interrupt the paragraph above it.
 function startsItemInList(cx: BlockContext, line: Line) {
-  let size = isBulletList(line, cx, false), ordered = false
-  if (size < 0) { size = isOrderedList(line, cx, false); ordered = true }
+  let size = isBulletList(line, cx, false)
+  if (size < 0) size = isOrderedList(line, cx, false)
   if (size < 0) return false
-  if (ordered && inList(cx, Type.OrderedList)) return true
   return line.skipSpace(line.pos + size) == line.text.length &&
     (inList(cx, Type.BulletList) || inList(cx, Type.OrderedList))
 }
 
-/// Extension that lets a list item start under paragraph text inside
-/// a list, where CommonMark won't let it interrupt the paragraph: an
-/// empty item of either kind, and an ordered item of any number inside
-/// an ordered list. An editor that indents an empty item to start a
+/// Extension that lets an empty list item start under paragraph text
+/// inside a list, where CommonMark won't let it interrupt the
+/// paragraph. An editor that indents an empty item to start a
 /// sub-list produces `- one\n  - `, which CommonMark reads as a setext
 /// underline, or as text when setext headings are off; with this it
-/// stays a list item. Upstream @lezer/markdown does this by default for
-/// items of the list's own kind.
+/// stays a list item. An ordered item with a number and text, as
+/// `1. one\n   5. two`, stays text under the paragraph, as CommonMark
+/// reads it.
 export const ItemsInLists: MarkdownConfig = {
   parseBlock: [{
     name: "ItemsInLists",

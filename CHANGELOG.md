@@ -1,3 +1,9 @@
+## Unreleased
+
+### Bug fixes
+
+`ItemsInLists` starts only an empty item under paragraph text. It also started an ordered item of any number with text inside an ordered list, so `1. one\n   5. two` held a sub-list where CommonMark reads text.
+
 ## @latentic/lezer-markdown 1.0.0
 
 Based on @lezer/markdown 1.8.3.
