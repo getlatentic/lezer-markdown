@@ -2,6 +2,8 @@
 
 ### Bug fixes
 
+An ordered item whose number is 1 with leading zeros, as `01.`, interrupts a paragraph, as CommonMark specifies. It took only a lone `1`.
+
 `ItemsInLists` starts only an empty item under paragraph text. It also started an ordered item of any number with text inside an ordered list, so `1. one\n   5. two` held a sub-list where CommonMark reads text.
 
 ## @latentic/lezer-markdown 1.0.0

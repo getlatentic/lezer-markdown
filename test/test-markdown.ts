@@ -3852,6 +3852,10 @@ _bar_
     ["- a\n  - b\n  -", "Document(BulletList(ListItem(ListMark,Paragraph,BulletList(ListItem(ListMark,Paragraph),ListItem(ListMark)))))"],
     ["a\n-", "Document(SetextHeading2(HeaderMark))"],
     ["a\n2. b", "Document(Paragraph)"],
+    ["a\n0. b", "Document(Paragraph)"],
+    ["a\n01. b", "Document(Paragraph,OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["a\n001) b", "Document(Paragraph,OrderedList(ListItem(ListMark,Paragraph)))"],
+    ["a\n10. b", "Document(Paragraph)"],
   ]) it(`starts a list after a paragraph only where CommonMark allows in ${JSON.stringify(doc)}`, () => {
     let tree = parser.parse(doc).toString()
     if (tree != want) throw new Error("Unexpected tree: " + tree)
