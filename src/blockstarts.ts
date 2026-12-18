@@ -60,6 +60,14 @@ export function isBulletList(line: Line, cx: BlockContext, breaking: boolean) {
     (!breaking || line.skipSpace(line.pos + 2) < line.text.length) ? 1 : -1
 }
 
+// An ordered item interrupts a paragraph only when its number is 1,
+// leading zeros included: `01.` and `1.` both do, `0.` and `2.` don't.
+function startsAtOne(line: Line, end: number) {
+  let digits = line.pos
+  while (digits < end - 1 && line.text.charCodeAt(digits) == 48 /* '0' */) digits++
+  return end - digits == 1 && line.text.charCodeAt(digits) == 49 /* '1' */
+}
+
 export function isOrderedList(line: Line, cx: BlockContext, breaking: boolean) {
   let pos = line.pos, next = line.next
   for (;;) {
@@ -71,7 +79,7 @@ export function isOrderedList(line: Line, cx: BlockContext, breaking: boolean) {
   if (pos == line.pos || pos > line.pos + 9 ||
       (next != 46 && next != 41 /* '.)' */) ||
       (pos < line.text.length - 1 && !space(line.text.charCodeAt(pos + 1))) ||
-      breaking && (line.skipSpace(pos + 1) == line.text.length || pos > line.pos + 1 || line.next != 49 /* '1' */))
+      breaking && (line.skipSpace(pos + 1) == line.text.length || !startsAtOne(line, pos)))
     return -1
   return pos + 1 - line.pos
 }
