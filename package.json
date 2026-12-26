@@ -1,6 +1,6 @@
 {
   "name": "@latentic/lezer-markdown",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Drop-in @lezer/markdown with linear-time inline parsing and exact incremental reuse",
   "main": "dist/index.cjs",
   "type": "module",
